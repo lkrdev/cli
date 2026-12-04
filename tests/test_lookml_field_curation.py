@@ -612,3 +612,23 @@ def test_format_attributes_and_invalid_api_json() -> None:
     assert bad_json_res.exit_code == 1
 
 
+def test_enrich_partition_clustering_validates_identifiers() -> None:
+    enrich_source = (CURATION_SCRIPTS_DIR / "enrich_partition_clustering.py").read_text(
+        encoding="utf-8"
+    )
+    mock_sdk = _CurationMockSDK()
+    with (
+        patch("lkr.codemode.main.get_mcp_sdk", return_value=mock_sdk),
+        patch.object(mock_sdk, "create_sql_query") as mock_sql,
+    ):
+        for bad_vars in (
+            {"table_name": ""},
+            {"table_name": "orders' UNION ALL SELECT 'x','STRING','YES',1 --"},
+            {"table_name": "orders", "project_id": "p` UNION SELECT 1"},
+        ):
+            header = "\n".join(f"{k} = {json.dumps(v)}" for k, v in bad_vars.items())
+            out = run_python_code(header + "\n" + enrich_source)
+            assert "Invalid SQL identifier" in out
+        mock_sql.assert_not_called()
+
+

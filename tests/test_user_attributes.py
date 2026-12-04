@@ -469,3 +469,67 @@ def test_user_attributes_dashboard_json_shapes(tmp_path: Path) -> None:
         "array_team_attr",
         "array_org_attr",
     }
+
+
+def test_user_attribute_updater_checks_base_url_allowlist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import patch
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from lkr.tools.classes import UserAttributeUpdater
+
+    monkeypatch.setenv("LOOKER_WHITELISTED_BASE_URLS", "https://allowed.looker.com")
+    monkeypatch.setenv("LOOKERSDK_BASE_URL", "https://allowed.looker.com")
+
+    captured: list[FastAPI] = []
+    with patch(
+        "lkr.tools.main.uvicorn.run",
+        side_effect=lambda api, **_kwargs: captured.append(api),
+    ):
+        res = runner.invoke(app, ["tools", "user-attribute-updater"])
+    assert res.exit_code == 0
+    client = TestClient(captured[0])
+
+    with (
+        patch.object(UserAttributeUpdater, "update_user_attribute_value") as mock_upd,
+        patch.object(UserAttributeUpdater, "delete_user_attribute_value") as mock_del,
+    ):
+        evil_body = {
+            "base_url": "https://evil.looker.com",
+            "user_attribute": "tok",
+            "update_type": "default",
+            "value": "x",
+        }
+        for method, path in (
+            ("post", "/identity_token"),
+            ("post", "/value"),
+            ("delete", "/value"),
+        ):
+            r = client.request(
+                method, path, json=evil_body, headers={"Authorization": "Bearer secret"}
+            )
+            assert r.json()["success"] is False
+            assert "not whitelisted" in r.json()["message"]
+        mock_upd.assert_not_called()
+        mock_del.assert_not_called()
+
+        ok_r = client.post(
+            "/identity_token",
+            json={"user_attribute": "tok", "update_type": "default"},
+            headers={"Authorization": "Bearer secret"},
+        )
+        assert ok_r.json()["success"] is True
+        case_r = client.post(
+            "/identity_token",
+            json={
+                "base_url": "HTTPS://Allowed.Looker.com/",
+                "user_attribute": "tok",
+                "update_type": "default",
+            },
+            headers={"Authorization": "Bearer secret"},
+        )
+        assert case_r.json()["success"] is True
+        assert mock_upd.call_count == 2

@@ -30,27 +30,31 @@ def user_attribute_updater(
 ) -> None:
     api = FastAPI()
 
+    def _require_whitelisted_base_url(base_url: str | None) -> list[str]:
+        raw_urls = os.getenv("LOOKER_WHITELISTED_BASE_URLS", "")
+        whitelisted = [
+            url.strip().lower().rstrip("/") for url in raw_urls.split(",") if url.strip()
+        ]
+        target = (
+            (base_url or os.getenv("LOOKERSDK_BASE_URL") or "").strip().lower().rstrip("/")
+        )
+        if not target or target not in whitelisted:
+            raise ValueError(f"Base URL {target or base_url} not whitelisted")
+        return whitelisted
+
     @api.post("/identity_token")
     def identity_token(
         request: Request, body: UserAttributeUpdater
     ) -> AttributeUpdaterResponse:
         try:
-            body.get_request_authorization_for_value(request.headers.items())
-            body.update_user_attribute_value()
-            raw_urls = os.getenv("LOOKER_WHITELISTED_BASE_URLS", "")
-            whitelisted_base_urls = (
-                [url.strip() for url in raw_urls.split(",") if url.strip()]
-                if raw_urls
-                else []
-            )
+            whitelisted_base_urls = _require_whitelisted_base_url(body.base_url)
             logger.debug(
                 "identify_token_user_attribute",
                 **body.model_dump(),
                 whitelisted_base_urls=whitelisted_base_urls,
             )
-
-            if body.base_url not in whitelisted_base_urls:
-                raise ValueError(f"Base URL {body.base_url} not whitelisted")
+            body.get_request_authorization_for_value(request.headers.items())
+            body.update_user_attribute_value()
 
             return AttributeUpdaterResponse(
                 success=True, message="User attribute updated"
@@ -63,6 +67,7 @@ def user_attribute_updater(
         request: Request, body: UserAttributeUpdater
     ) -> AttributeUpdaterResponse:
         try:
+            _require_whitelisted_base_url(body.base_url)
             body.delete_user_attribute_value()
             logger.debug(
                 "user_attribute_delete",
@@ -79,6 +84,7 @@ def user_attribute_updater(
         request: Request, body: UserAttributeUpdater
     ) -> AttributeUpdaterResponse:
         try:
+            _require_whitelisted_base_url(body.base_url)
             body.update_user_attribute_value()
             logger.debug(
                 "user_attribute_update",

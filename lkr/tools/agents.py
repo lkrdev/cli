@@ -41,6 +41,8 @@ agents_group = typer.Typer(
 
 def _discovery_engine_base_uri(location: str) -> str:
     loc = (location or "global").strip().lower()
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", loc):
+        raise ValueError(f"Invalid GCP location: {location!r}")
     return f"https://{'' if loc == 'global' else f'{loc}-'}discoveryengine.googleapis.com/v1alpha"
 
 
@@ -228,9 +230,13 @@ def _search_discovery_engine(
     }
     found: list[dict[str, object]] = []
     norm_proj = str(project_number).strip()
+    if not re.fullmatch(r"[A-Za-z0-9-]+", norm_proj):
+        raise ValueError(f"Invalid GCP project number: {project_number!r}")
 
     for eng_id in engine_ids:
         norm_eng = str(eng_id).strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", norm_eng) or ".." in norm_eng:
+            raise ValueError(f"Invalid Discovery Engine ID: {eng_id!r}")
         for loc in locs:
             if (
                 checked_engines is not None
@@ -507,6 +513,13 @@ def _delete_from_discovery_engine(
         target_resource = str(matches[0]["platform_agent_id"])
         loc_val = matches[0].get("ge_gcp_location")
         resolved_loc = str(loc_val) if loc_val else resolved_loc
+
+    if (
+        not target_resource
+        or not re.fullmatch(r"projects/[^/?#\\\s]+(?:/[^/?#\\\s]+)+", target_resource)
+        or ".." in target_resource.split("/")
+    ):
+        raise ValueError(f"Invalid Discovery Engine resource: {target_resource!r}")
 
     if not resolved_loc and target_resource:
         parts = target_resource.split("/")
