@@ -452,6 +452,7 @@ $ lkr tools lookml create [OPTIONS]
 * `-o, --out-dir <str>`: Optional local directory to pull/write generated LookML files into (by default create only generates files remotely on Looker)
 * `--host <str>`: Host interface to bind the HTTP webhook listener to  [env var: HOST; default: 0.0.0.0]
 * `--port <int>`: Run as an HTTP webhook listener on the specified port  [env var: PORT]
+* `--webhook-secret <str>`: Shared secret required in X-Webhook-Secret header when --port is set  [env var: LKR_WEBHOOK_SECRET]
 * `--help`: Show this message and exit.
 
 ### `lkr tools agents`

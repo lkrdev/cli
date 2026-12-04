@@ -985,3 +985,13 @@ def test_offline_security_validator_catches_leaks() -> None:
     assert "aggregate_table_missing_access_filter" in ord_errs
     assert "aggregate_table_masked_dimension" in ord_errs
     assert "unpropagated_join_rls" in shp_errs
+
+
+def test_parse_virtual_project_validates_paths(tmp_path: Path) -> None:
+    from lkr.tools.bq_security import _parse_virtual_project
+
+    outside = tmp_path / "outside.view.lkml"
+    for bad_key in (str(outside), "../../outside.view.lkml"):
+        with pytest.raises(ValueError, match="Path traversal"):
+            _parse_virtual_project({bad_key: "view: evil {}"})
+    assert not outside.exists()

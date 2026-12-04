@@ -1406,9 +1406,11 @@ def _parse_virtual_project(files: dict[str, str]) -> LookmlProject:
     import tempfile
 
     with tempfile.TemporaryDirectory(prefix="lkr_bq_sec_") as tmpdir:
-        root = Path(tmpdir)
+        root = Path(tmpdir).resolve()
         for rel_path, content in files.items():
-            p = root / rel_path
+            p = (root / rel_path.replace("\\", "/")).resolve()
+            if p == root or not p.is_relative_to(root):
+                raise ValueError(f"Path traversal detected and blocked: {rel_path}")
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(content, encoding="utf-8")
         return parse_lookml(path=root).apply_defaults()

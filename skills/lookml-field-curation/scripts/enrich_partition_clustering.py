@@ -150,6 +150,12 @@ def main():
     p_id = p_id or cat or ""
     d_name = d_name or sch or ""
     bare_table = tbl or t_name
+    if (
+        (p_id and not re.match(r"^[A-Za-z0-9_.\-:]+$", p_id))
+        or (d_name and not re.match(r"^[A-Za-z0-9_\-]+$", d_name))
+        or not re.match(r"^[A-Za-z0-9_\-$]+$", bare_table)
+    ):
+        raise ValueError(f"Invalid SQL identifier: {t_name}")
 
     target_view = v_name or bare_table
     schema_prefix = f"`{p_id}.{d_name}`." if (p_id and d_name) else (f"`{d_name}`." if d_name else "")

@@ -7,7 +7,13 @@ from typer.testing import CliRunner
 
 from lkr.extended_sdk_methods import ExtendedLooker40SDK
 from lkr.main import app
-from lkr.tools.agents import ARTIFACT_NAMESPACE, dedupe_agent_publications
+from lkr.tools.agents import (
+    ARTIFACT_NAMESPACE,
+    _delete_from_discovery_engine,
+    _discovery_engine_base_uri,
+    _search_discovery_engine,
+    dedupe_agent_publications,
+)
 
 runner = CliRunner()
 
@@ -668,3 +674,23 @@ def test_agents_card(
     )
     assert res_bad.exit_code != 0
     assert "Invalid JSON" in (res_bad.stdout + (res_bad.stderr or ""))
+
+
+def test_discovery_engine_validates_resource_params() -> None:
+    for bad_loc in ("attacker.com/", "us/../../evil"):
+        with pytest.raises(ValueError, match="Invalid GCP location"):
+            _discovery_engine_base_uri(bad_loc)
+
+    with patch("lkr.tools.agents.requests.get") as mock_get:
+        with pytest.raises(ValueError, match="Invalid GCP project number"):
+            _search_discovery_engine("tok", "../bad", ["eng-1"], {})
+        with pytest.raises(ValueError, match="Invalid Discovery Engine ID"):
+            _search_discovery_engine("tok", "123", ["../bad"], {})
+        mock_get.assert_not_called()
+
+    with patch("lkr.tools.agents.requests.delete") as mock_del:
+        with pytest.raises(ValueError, match="Invalid Discovery Engine resource"):
+            _delete_from_discovery_engine(
+                "agent-1", "tok", None, None, platform_agent_id="projects/123/../../evil"
+            )
+        mock_del.assert_not_called()

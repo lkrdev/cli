@@ -1,6 +1,7 @@
 import base64
 import fnmatch
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -1162,7 +1163,18 @@ def create_lookml_views(
                 else "views"
             )
         ).strip("/")
-        view_path = f"{target_folder}/{tbl}.view.lkml"
+        view_path = (
+            f"{target_folder}/{tbl}.view.lkml"
+            if target_folder
+            else f"{tbl}.view.lkml"
+        )
+        norm_vp = PurePosixPath(view_path.replace("\\", "/"))
+        if (
+            norm_vp.is_absolute()
+            or ".." in norm_vp.parts
+            or "/" in tbl.replace("\\", "/")
+        ):
+            raise ValueError(f"Path traversal detected and blocked: {view_path}")
 
         existing_content: str | None = None
         try:
@@ -1348,10 +1360,16 @@ def create_lookml_views(
         out_root = Path(out_dir).resolve()
         for rel_path in all_touched:
             if rel_path not in deleted_sec_files:
-                dest = out_root / rel_path
+                dest = (out_root / rel_path.replace("\\", "/")).resolve()
+                if dest == out_root or not dest.is_relative_to(out_root):
+                    raise ValueError(
+                        f"Path traversal detected and blocked: {rel_path}"
+                    )
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(
-                    sdk.get_file_content(project_id=project_id, file_path=rel_path),
+                    sdk.get_file_content(
+                        project_id=project_id, file_path=rel_path
+                    ),
                     encoding="utf-8",
                 )
 
@@ -1565,6 +1583,14 @@ def create_cmd(
             help="Run as an HTTP webhook listener on the specified port",
         ),
     ] = None,
+    webhook_secret: Annotated[
+        str | None,
+        typer.Option(
+            "--webhook-secret",
+            envvar="LKR_WEBHOOK_SECRET",
+            help="Shared secret required in X-Webhook-Secret header when --port is set",
+        ),
+    ] = None,
 ) -> None:
     """
     Create or update LookML views remotely on the Looker instance from database tables.
@@ -1598,13 +1624,23 @@ def create_cmd(
         )
 
     if port is not None:
+        if not webhook_secret:
+            raise typer.BadParameter(
+                "--webhook-secret (or LKR_WEBHOOK_SECRET) is required when running --port."
+            )
         import uvicorn
-        from fastapi import FastAPI
+        from fastapi import FastAPI, HTTPException, Request
 
         api = FastAPI()
 
         @api.post("/webhook")
-        async def webhook(event: BigQueryAuditEvent) -> CreateLookmlViewsResult:
+        async def webhook(
+            request: Request, event: BigQueryAuditEvent
+        ) -> CreateLookmlViewsResult:
+            if not hmac.compare_digest(
+                request.headers.get("x-webhook-secret", ""), webhook_secret
+            ):
+                raise HTTPException(status_code=401, detail="Unauthorized")
             return _run(event)
 
         uvicorn.run(api, host=host, port=port)
