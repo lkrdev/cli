@@ -153,6 +153,7 @@ def main():
     if (
         (p_id and not re.match(r"^[A-Za-z0-9_.\-:]+$", p_id))
         or (d_name and not re.match(r"^[A-Za-z0-9_\-]+$", d_name))
+        or not bare_table
         or not re.match(r"^[A-Za-z0-9_\-$]+$", bare_table)
     ):
         raise ValueError(f"Invalid SQL identifier: {t_name}")

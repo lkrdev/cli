@@ -33,10 +33,10 @@ def user_attribute_updater(
     def _require_whitelisted_base_url(base_url: str | None) -> list[str]:
         raw_urls = os.getenv("LOOKER_WHITELISTED_BASE_URLS", "")
         whitelisted = [
-            url.strip().rstrip("/") for url in raw_urls.split(",") if url.strip()
+            url.strip().lower().rstrip("/") for url in raw_urls.split(",") if url.strip()
         ]
         target = (
-            (base_url or os.getenv("LOOKERSDK_BASE_URL") or "").strip().rstrip("/")
+            (base_url or os.getenv("LOOKERSDK_BASE_URL") or "").strip().lower().rstrip("/")
         )
         if not target or target not in whitelisted:
             raise ValueError(f"Base URL {target or base_url} not whitelisted")

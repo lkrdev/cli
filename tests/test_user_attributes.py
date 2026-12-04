@@ -522,4 +522,14 @@ def test_user_attribute_updater_checks_base_url_allowlist(
             headers={"Authorization": "Bearer secret"},
         )
         assert ok_r.json()["success"] is True
-        mock_upd.assert_called_once_with()
+        case_r = client.post(
+            "/identity_token",
+            json={
+                "base_url": "HTTPS://Allowed.Looker.com/",
+                "user_attribute": "tok",
+                "update_type": "default",
+            },
+            headers={"Authorization": "Bearer secret"},
+        )
+        assert case_r.json()["success"] is True
+        assert mock_upd.call_count == 2

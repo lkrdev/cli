@@ -622,6 +622,7 @@ def test_enrich_partition_clustering_validates_identifiers() -> None:
         patch.object(mock_sdk, "create_sql_query") as mock_sql,
     ):
         for bad_vars in (
+            {"table_name": ""},
             {"table_name": "orders' UNION ALL SELECT 'x','STRING','YES',1 --"},
             {"table_name": "orders", "project_id": "p` UNION SELECT 1"},
         ):
