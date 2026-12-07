@@ -484,9 +484,10 @@ def build_schema_context(
             for tl in (raw_tls if isinstance(raw_tls, list) else [])
             if isinstance(tl, dict) and (c := _compact_turtle_look(tl))
         ]
-        if q_tokens and scored_tls:
-            scored_tls.sort(key=lambda x: (-x[0], str(x[1].get("name") or "")))
-            if max_quick_start_queries > 0:
+        if scored_tls:
+            if q_tokens:
+                scored_tls.sort(key=lambda x: (-x[0], str(x[1].get("name") or "")))
+            if max_quick_start_queries >= 0:
                 scored_tls = scored_tls[:max_quick_start_queries]
         tl_boost = min(scored_tls[0][0], 2.0) if (q_tokens and scored_tls) else 0.0
         if scored_tls:

@@ -1835,6 +1835,10 @@ def test_build_schema_context_forwards_and_ranks_turtle_looks() -> None:
     order_dims = cast("dict[str, object]", _dig(ctx, "explores", "orders", "views", "orders", "dimensions"))
     assert {"orders.created_month", "orders.region", "orders.status"}.issubset(order_dims)
 
+    # Cap also applies when prompt is omitted
+    ctx_no_prompt = build_schema_context("ecommerce", explores, max_quick_start_queries=2)
+    assert len(cast("list[dict[str, object]]", _dig(ctx_no_prompt, "explores", "orders", "turtle_looks"))) == 2
+
 
 
 
