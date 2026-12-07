@@ -1739,6 +1739,107 @@ def test_build_schema_context_semantic_collisions_and_cli_gate(tmp_path: Path) -
     assert res_ok.exit_code == 0, res_ok.output
 
 
+def test_build_schema_context_forwards_and_ranks_turtle_looks() -> None:
+    explores: list[dict[str, object]] = [
+        {
+            "name": "orders",
+            "view_name": "orders",
+            "label": "Orders",
+            "fields": {
+                "dimensions": [
+                    {"name": "orders.created_month", "type": "date_month", "label": "Created Month"},
+                    {"name": "orders.region", "type": "string", "label": "Region"},
+                    {"name": "orders.status", "type": "string", "label": "Status"},
+                    {"name": "orders.channel", "type": "string", "label": "Channel"},
+                ],
+                "measures": [
+                    {"name": "orders.revenue", "type": "sum", "label": "Revenue"},
+                    {"name": "orders.count", "type": "count", "label": "Order Count"},
+                ],
+            },
+            "turtle_looks": [
+                {
+                    "name": "turtle::generic_counts",
+                    "label": "Generic Counts",
+                    "label_short": "Generic",
+                    "description": "Counts by channel",
+                    "dimensions": ["orders.channel"],
+                    "measures": ["orders.count"],
+                    "pivots": [],
+                    "filters": {},
+                    "sorts": [],
+                    "can_turtle": True,
+                    "type": "query",
+                    "lookml_link": "/projects/p/files/orders.lkml#L10",
+                },
+                {
+                    "name": "turtle::monthly_cohort_retention",
+                    "label": "Monthly Cohort Retention",
+                    "label_short": "Cohort",
+                    "description": "Vetted monthly cohort revenue by region",
+                    "dimensions": ["orders.created_month", "orders.region"],
+                    "measures": ["orders.revenue"],
+                    "filters": {"orders.status": "Complete"},
+                    "sorts": [{"field": "orders.created_month", "desc": True}],
+                    "limit": 50,
+                    "can_turtle": True,
+                    "type": "query",
+                    "lookml_link": "/projects/p/files/orders.lkml#L25",
+                },
+                {
+                    "name": "turtle::extra_query",
+                    "label": "Extra",
+                    "dimensions": ["orders.channel"],
+                    "measures": ["orders.count"],
+                },
+            ],
+        },
+        {
+            "name": "legacy_orders",
+            "view_name": "legacy_orders",
+            "label": "Legacy Orders",
+            "fields": {
+                "dimensions": [
+                    {"name": "legacy_orders.region", "type": "string", "label": "Region"},
+                ],
+                "measures": [
+                    {"name": "legacy_orders.revenue", "type": "sum", "label": "Revenue"},
+                ],
+            },
+            "turtle_looks": [],
+        },
+    ]
+
+    ctx = build_schema_context(
+        "ecommerce",
+        explores,
+        prompt="monthly cohort revenue by region",
+        max_fields_per_view=1,
+        max_quick_start_queries=2,
+    )
+    explores_map = cast("dict[str, dict[str, object]]", ctx["explores"])
+    # Prompt-matching turtle_look boosts orders ahead of legacy_orders
+    assert next(iter(explores_map)) == "orders"
+    # Empty turtle_looks key omitted on legacy_orders
+    assert "turtle_looks" not in explores_map["legacy_orders"]
+
+    forwarded = cast("list[dict[str, object]]", explores_map["orders"]["turtle_looks"])
+    assert len(forwarded) == 2
+    assert forwarded[0]["name"] == "turtle::monthly_cohort_retention"
+    # UI-only and empty default keys stripped
+    for ui_key in ("can_turtle", "lookml_link", "label_short", "type"):
+        assert ui_key not in forwarded[0]
+    assert "pivots" not in forwarded[1] and "filters" not in forwarded[1]
+
+    # Fields referenced by forwarded turtle_looks survive aggressive max_fields_per_view=1 pruning
+    order_dims = cast("dict[str, object]", _dig(ctx, "explores", "orders", "views", "orders", "dimensions"))
+    assert {"orders.created_month", "orders.region", "orders.status"}.issubset(order_dims)
+
+    # Cap also applies when prompt is omitted
+    ctx_no_prompt = build_schema_context("ecommerce", explores, max_quick_start_queries=2)
+    assert len(cast("list[dict[str, object]]", _dig(ctx_no_prompt, "explores", "orders", "turtle_looks"))) == 2
+
+
 
 
 
