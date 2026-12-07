@@ -4,6 +4,7 @@ import re
 from lkr.codemode.type import _get_swagger_data
 from lkr.schema.dynamic_fields import build_dynamic_fields_schema
 from lkr.schema.fields import (
+    VisibleExploreFields,
     build_fields_schema,
     build_fill_fields_schema,
     build_pivots_schema,
@@ -216,6 +217,175 @@ def normalize_explores_map(
     }
 
 
+def _norm_ws(raw: object) -> str:
+    return " ".join(str(raw or "").split())
+
+
+def _str_list(raw: object) -> list[str]:
+    return [str(x) for x in raw if x is not None] if isinstance(raw, list) else []
+
+
+def _norm_filter_pairs(raw: object) -> tuple[tuple[str, str], ...]:
+    pairs: list[tuple[str, str]] = []
+    if isinstance(raw, dict):
+        pairs = [(str(k), _norm_ws(v)) for k, v in raw.items()]
+    elif isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            k = entry.get("field") or entry.get("name")
+            v = entry.get("condition") if "condition" in entry else entry.get("value")
+            if k is not None:
+                pairs.append((str(k), _norm_ws(v)))
+    return tuple(sorted(pairs))
+
+
+def _is_certified(edata: dict[str, object], item: dict[str, object]) -> bool:
+    return "certified" in {
+        t.lower() for t in (*_str_list(edata.get("tags")), *_str_list(item.get("tags")))
+    }
+
+
+# ponytail: whitespace-normalized SQL string diff; upgrade to sqlglot canonical AST if cosmetic SQL diffs cause false collisions.
+def _field_fingerprint(
+    edata: dict[str, object], item: dict[str, object]
+) -> tuple[str, str, tuple[tuple[str, str], ...], tuple[tuple[str, str], ...], str]:
+    return (
+        str(item.get("type") or ""),
+        _norm_ws(item.get("sql")),
+        _norm_filter_pairs(item.get("filters")),
+        _norm_filter_pairs(edata.get("always_filter")),
+        _norm_ws(edata.get("sql_always_where")),
+    )
+
+
+def _canonical_terms(item: dict[str, object]) -> list[str]:
+    raw_terms = [
+        str(item.get("label_short") or item.get("label") or ""),
+        str(item.get("name") or "").split(".", 1)[-1].replace("_", " "),
+        *_str_list(item.get("synonyms")),
+    ]
+    return list(
+        dict.fromkeys(
+            norm
+            for raw in raw_terms
+            if (norm := " ".join(re.findall(r"[a-z0-9]+", raw.lower())))
+        )
+    )
+
+
+def _detect_semantic_collisions(
+    explores_by_name: dict[str, dict[str, object]],
+    vis_by_exp: dict[str, VisibleExploreFields],
+    exp_scores: dict[str, float],
+    exp_field_scores: dict[str, dict[str, float]],
+    ranked: list[str],
+    q_tokens: set[str],
+) -> list[dict[str, object]]:
+    target_explores = (
+        [e for e in ranked if exp_scores.get(e, 0.0) > 0] if q_tokens else ranked
+    )
+    top_score = exp_scores.get(ranked[0], 0.0) if ranked else 0.0
+    grouped: dict[
+        str,
+        dict[
+            str,
+            tuple[tuple[float, bool, str], tuple[object, ...], dict[str, object]],
+        ],
+    ] = {}
+
+    for ename in target_explores:
+        edata, vis = explores_by_name[ename], vis_by_exp[ename]
+        fields = (vis.dimensions + vis.measures) if q_tokens else vis.measures
+        for item in fields:
+            fname = str(item["name"])
+            fscore = exp_field_scores[ename].get(fname, 0.0)
+            if q_tokens and fscore <= 0.0:
+                continue
+            certified = _is_certified(edata, item)
+            fp = _field_fingerprint(edata, item)
+            candidate: dict[str, object] = {
+                "explore": ename,
+                "field": fname,
+                "certified": certified,
+                "type": str(item.get("type") or ""),
+                "sql": _norm_ws(item.get("sql")),
+                "filters": item.get("filters") if isinstance(item.get("filters"), list) else [],
+                "always_filter": edata.get("always_filter")
+                if isinstance(edata.get("always_filter"), list)
+                else [],
+            }
+            rank_key = (-fscore, not certified, fname)
+            for term in _canonical_terms(item):
+                if q_tokens and not (set(_tokenize(term)) & q_tokens):
+                    continue
+                by_exp = grouped.setdefault(term, {})
+                prev = by_exp.get(ename)
+                if prev is None or rank_key < prev[0]:
+                    by_exp[ename] = (rank_key, fp, candidate)
+
+    dedup: dict[
+        frozenset[tuple[str, str]],
+        tuple[tuple[int, int, str], dict[str, object]],
+    ] = {}
+    for term, by_exp in grouped.items():
+        if len(by_exp) < 2 or len({v[1] for v in by_exp.values()}) < 2:
+            continue
+        candidates = sorted(
+            (v[2] for v in by_exp.values()),
+            key=lambda c: (
+                not bool(c["certified"]),
+                -exp_scores.get(str(c["explore"]), 0.0),
+                str(c["explore"]),
+                str(c["field"]),
+            ),
+        )
+        cert_count = sum(1 for c in candidates if c["certified"])
+        top_tied = (
+            not q_tokens
+            or sum(
+                1
+                for c in candidates
+                if abs(exp_scores.get(str(c["explore"]), 0.0) - top_score) < 1e-9
+            )
+            >= 2
+        )
+        if cert_count >= 2:
+            severity = "disambiguate"
+            reason = f"{cert_count} certified explores define conflicting logic"
+        elif cert_count == 1:
+            severity = "warn"
+            reason = "1 certified explore conflicts with uncertified shadow definition"
+        elif top_tied:
+            severity = "disambiguate"
+            reason = (
+                f"{len(candidates)} explores tie on score with conflicting logic"
+                if q_tokens
+                else f"{len(candidates)} explores define conflicting logic"
+            )
+        else:
+            severity = "warn"
+            reason = f"{len(candidates)} explores define conflicting logic outside top score tie band"
+
+        cand_key = frozenset((str(c["explore"]), str(c["field"])) for c in candidates)
+        overlap = len(set(_tokenize(term)) & q_tokens) if q_tokens else 0
+        term_priority = (-overlap, -len(term), term)
+        entry: dict[str, object] = {
+            "term": term,
+            "severity": severity,
+            "reason": reason,
+            "candidates": candidates,
+        }
+        prev_dedup = dedup.get(cand_key)
+        if prev_dedup is None or term_priority < prev_dedup[0]:
+            dedup[cand_key] = (term_priority, entry)
+
+    return sorted(
+        (v[1] for v in dedup.values()),
+        key=lambda c: (0 if c["severity"] == "disambiguate" else 1, str(c["term"])),
+    )
+
+
 def build_schema_context(
     model: str,
     explores_data: dict[str, object] | list[dict[str, object]] | list[object],
@@ -223,23 +393,19 @@ def build_schema_context(
     top_explores: int = 3,
     max_fields_per_view: int = 35,
 ) -> dict[str, object]:
-    """Build a pruned LookML catalog with base_view, joins, candidate_merge_keys, and BM25-ranked fields."""
+    """Build a pruned LookML catalog with explore-scoped views, joins, merge keys, and semantic collisions."""
     explores_by_name = normalize_explores_map(model, explores_data)
     q_tokens = set(_tokenize(prompt or ""))
 
     def _score_field(f: dict[str, object]) -> float:
         if not q_tokens:
             return 0.0
-        raw_syns = f.get("synonyms")
-        syns = " ".join(str(x) for x in (raw_syns if isinstance(raw_syns, list) else []))
-        raw_tags = f.get("tags")
-        tags = " ".join(str(x) for x in (raw_tags if isinstance(raw_tags, list) else []))
         blob = " ".join([
             str(f.get("name") or "").replace(".", " ").replace("_", " "),
             str(f.get("label") or ""),
-            syns,
+            " ".join(_str_list(f.get("synonyms"))),
             str(f.get("description") or ""),
-            tags,
+            " ".join(_str_list(f.get("tags"))),
             str(f.get("sql") or ""),
         ])
         return float(len(q_tokens & set(_tokenize(blob))))
@@ -267,42 +433,67 @@ def build_schema_context(
     else:
         selected = ranked
 
-    view_explores: dict[str, set[str]] = {}
-    field_explores: dict[str, set[str]] = {}
-    for ename in selected:
-        vis = vis_by_exp[ename]
-        for f in vis.dimensions + vis.measures:
-            fn_str = str(f["name"])
-            view_explores.setdefault(fn_str.split(".", 1)[0], set()).add(ename)
-            field_explores.setdefault(fn_str, set()).add(ename)
-
     candidate_merge_keys: list[dict[str, str]] = []
     seen_pairs: set[tuple[str, str]] = set()
     for i, e1 in enumerate(selected):
         for e2 in selected[i + 1 :]:
             for d1 in vis_by_exp[e1].dimensions:
-                sql1 = " ".join(str(d1.get("sql") or "").split())
+                sql1 = _norm_ws(d1.get("sql"))
                 t1 = str(d1.get("type") or "")
                 for d2 in vis_by_exp[e2].dimensions:
                     n1, n2 = str(d1["name"]), str(d2["name"])
                     if (n1, n2) in seen_pairs:
                         continue
-                    sql2 = " ".join(str(d2.get("sql") or "").split())
+                    sql2 = _norm_ws(d2.get("sql"))
                     t2 = str(d2.get("type") or "")
                     if n1 == n2 or (sql1 and sql1 == sql2 and "${TABLE}" not in sql1) or (t1.startswith("date_") and t1 == t2):
                         seen_pairs.add((n1, n2))
                         candidate_merge_keys.append({"field_name": n1, "source_field_name": n2})
 
     explores_out: dict[str, object] = {}
-    views_raw: dict[str, dict[str, list[tuple[float, str, dict[str, object]]]]] = {}
     for ename in selected:
         edata, vis = explores_by_name[ename], vis_by_exp[ename]
         raw_joins = edata.get("joins")
-        explores_out[ename] = {
+        exp_views_raw: dict[str, dict[str, list[tuple[float, str, dict[str, object]]]]] = {}
+        for kind, items in (("dimensions", vis.dimensions), ("measures", vis.measures)):
+            for item in items:
+                fname = str(item["name"])
+                vname = fname.split(".", 1)[0]
+                fmeta: dict[str, object] = {
+                    "type": item.get("type") or "string",
+                    "label": item.get("description") or item.get("label") or fname,
+                }
+                if item.get("synonyms"):
+                    fmeta["synonyms"] = item["synonyms"]
+                if f_tags := _str_list(item.get("tags")):
+                    fmeta["tags"] = f_tags
+                if sql_s := _norm_ws(item.get("sql")):
+                    fmeta["sql"] = sql_s[:220]
+                if item.get("filters"):
+                    fmeta["filters"] = item["filters"]
+                exp_views_raw.setdefault(vname, {"dimensions": [], "measures": []})[kind].append(
+                    (exp_field_scores[ename].get(fname, 0.0), fname, fmeta)
+                )
+
+        exp_views_out = {
+            vname: {
+                kind: {
+                    fname: fmeta
+                    for _, fname, fmeta in (
+                        sorted(entries, key=lambda x: (-x[0], x[1]))[:max_fields_per_view]
+                        if q_tokens and max_fields_per_view > 0 and len(entries) > max_fields_per_view
+                        else entries
+                    )
+                }
+                for kind, entries in kinds.items()
+            }
+            for vname, kinds in sorted(exp_views_raw.items())
+        }
+        exp_entry: dict[str, object] = {
             "base_view": edata.get("view_name") or ename,
             "label": edata.get("label") or ename,
             "description": edata.get("description") or "",
-            "views": sorted({str(f["name"]).split(".", 1)[0] for f in vis.dimensions + vis.measures}),
+            "views": exp_views_out,
             "joins": {
                 str(j["name"]): {
                     "type": j.get("type") or "left_outer",
@@ -313,45 +504,19 @@ def build_schema_context(
                 if isinstance(j, dict) and isinstance(j.get("name"), str)
             },
         }
-        for kind, items in (("dimensions", vis.dimensions), ("measures", vis.measures)):
-            for item in items:
-                fname = str(item["name"])
-                vname = fname.split(".", 1)[0]
-                bucket = views_raw.setdefault(vname, {"dimensions": [], "measures": []})[kind]
-                if any(existing_name == fname for _, existing_name, _ in bucket):
-                    continue
-                fmeta: dict[str, object] = {
-                    "type": item.get("type") or "string",
-                    "label": item.get("description") or item.get("label") or fname,
-                }
-                if item.get("synonyms"):
-                    fmeta["synonyms"] = item["synonyms"]
-                if sql_s := " ".join(str(item.get("sql") or "").split()):
-                    fmeta["sql"] = sql_s[:220]
-                if item.get("filters"):
-                    fmeta["filters"] = item["filters"]
-                if field_explores[fname] < view_explores[vname]:
-                    fmeta["explores"] = sorted(field_explores[fname])
-                bucket.append((exp_field_scores[ename].get(fname, 0.0), fname, fmeta))
+        if exp_tags := _str_list(edata.get("tags")):
+            exp_entry["tags"] = exp_tags
+        if isinstance(exp_af := edata.get("always_filter"), list) and exp_af:
+            exp_entry["always_filter"] = exp_af
+        explores_out[ename] = exp_entry
 
-    views_out = {
-        vname: {
-            kind: {
-                fname: fmeta
-                for _, fname, fmeta in (
-                    sorted(entries, key=lambda x: (-x[0], x[1]))[:max_fields_per_view]
-                    if q_tokens and max_fields_per_view > 0 and len(entries) > max_fields_per_view
-                    else entries
-                )
-            }
-            for kind, entries in kinds.items()
-        }
-        for vname, kinds in sorted(views_raw.items())
-    }
+    semantic_collisions = _detect_semantic_collisions(
+        explores_by_name, vis_by_exp, exp_scores, exp_field_scores, ranked, q_tokens
+    )
 
     return {
         "model": model,
         "explores": explores_out,
         "candidate_merge_keys": candidate_merge_keys,
-        "views": views_out,
+        "semantic_collisions": semantic_collisions,
     }
