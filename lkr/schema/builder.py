@@ -387,14 +387,70 @@ def _detect_semantic_collisions(
     )
 
 
+_TURTLE_LOOK_KEYS = (
+    "name",
+    "label",
+    "description",
+    "dimensions",
+    "measures",
+    "pivots",
+    "filters",
+    "sorts",
+    "limit",
+)
+
+
+def _compact_turtle_look(raw: dict[str, object]) -> dict[str, object]:
+    return {
+        k: v
+        for k in _TURTLE_LOOK_KEYS
+        if (v := raw.get(k)) is not None and v not in ("", [], {})
+    }
+
+
+def _score_turtle_look(tl: dict[str, object], q_tokens: set[str]) -> float:
+    if not q_tokens:
+        return 0.0
+    parts: list[str] = [
+        str(tl.get("name") or "").replace("turtle::", " ").replace("_", " "),
+        str(tl.get("label") or ""),
+        str(tl.get("description") or ""),
+        *[s.replace(".", " ").replace("_", " ") for s in _str_list(tl.get("dimensions"))],
+        *[s.replace(".", " ").replace("_", " ") for s in _str_list(tl.get("measures"))],
+        *[
+            f"{fk.replace('.', ' ').replace('_', ' ')} {fv}"
+            for fk, fv in _norm_filter_pairs(tl.get("filters"))
+        ],
+    ]
+    return float(len(q_tokens & set(_tokenize(" ".join(parts)))))
+
+
+def _turtle_look_fields(tls: list[dict[str, object]]) -> set[str]:
+    pinned: set[str] = set()
+    for tl in tls:
+        for k in ("dimensions", "measures", "pivots"):
+            pinned.update(_str_list(tl.get(k)))
+        for fk, _ in _norm_filter_pairs(tl.get("filters")):
+            pinned.add(fk)
+        raw_sorts = tl.get("sorts")
+        if isinstance(raw_sorts, list):
+            for s in raw_sorts:
+                if isinstance(s, str) and s.strip():
+                    pinned.add(s.strip().split()[0])
+                elif isinstance(s, dict) and isinstance(sf := s.get("field"), str) and sf:
+                    pinned.add(sf)
+    return pinned
+
+
 def build_schema_context(
     model: str,
     explores_data: dict[str, object] | list[dict[str, object]] | list[object],
     prompt: str | None = None,
     top_explores: int = 3,
     max_fields_per_view: int = 35,
+    max_quick_start_queries: int = 5,
 ) -> dict[str, object]:
-    """Build a pruned LookML catalog with explore-scoped views, joins, merge keys, and semantic collisions."""
+    """Build a pruned LookML catalog with explore-scoped views, joins, quick starts, merge keys, and semantic collisions."""
     explores_by_name = normalize_explores_map(model, explores_data)
     q_tokens = set(_tokenize(prompt or ""))
 
@@ -414,6 +470,7 @@ def build_schema_context(
     vis_by_exp = {e: extract_visible_explore_fields(d) for e, d in explores_by_name.items()}
     exp_scores: dict[str, float] = {}
     exp_field_scores: dict[str, dict[str, float]] = {}
+    exp_turtle_looks: dict[str, list[dict[str, object]]] = {}
     for ename, edata in explores_by_name.items():
         vis = vis_by_exp[ename]
         fscores = {str(f["name"]): _score_field(f) for f in vis.dimensions + vis.measures}
@@ -421,7 +478,20 @@ def build_schema_context(
         top10 = sum(sorted(fscores.values(), reverse=True)[:10])
         bview = str(edata.get("view_name") or ename)
         b_tokens = set(_tokenize(f"{bview.replace('_', ' ')} {edata.get('label') or ''} {edata.get('description') or ''}"))
-        exp_scores[ename] = top10 + (2.0 if (q_tokens and (q_tokens & b_tokens)) else 0.0)
+        raw_tls = edata.get("turtle_looks")
+        scored_tls = [
+            (_score_turtle_look(c, q_tokens), c)
+            for tl in (raw_tls if isinstance(raw_tls, list) else [])
+            if isinstance(tl, dict) and (c := _compact_turtle_look(tl))
+        ]
+        if q_tokens and scored_tls:
+            scored_tls.sort(key=lambda x: (-x[0], str(x[1].get("name") or "")))
+            if max_quick_start_queries > 0:
+                scored_tls = scored_tls[:max_quick_start_queries]
+        tl_boost = min(scored_tls[0][0], 2.0) if (q_tokens and scored_tls) else 0.0
+        if scored_tls:
+            exp_turtle_looks[ename] = [c for _, c in scored_tls]
+        exp_scores[ename] = top10 + (2.0 if (q_tokens and (q_tokens & b_tokens)) else 0.0) + tl_boost
 
     ranked = sorted(explores_by_name, key=lambda e: (-exp_scores.get(e, 0.0), e))
     if top_explores > 0 and len(ranked) > top_explores:
@@ -451,10 +521,23 @@ def build_schema_context(
                         seen_pairs.add((n1, n2))
                         candidate_merge_keys.append({"field_name": n1, "source_field_name": n2})
 
+    def _prune_entries(
+        entries: list[tuple[float, str, dict[str, object]]],
+        pinned: set[str],
+    ) -> list[tuple[float, str, dict[str, object]]]:
+        if not (q_tokens and max_fields_per_view > 0 and len(entries) > max_fields_per_view):
+            return entries
+        ordered = sorted(entries, key=lambda x: (-x[0], x[1]))
+        return ordered[:max_fields_per_view] + [
+            e for e in ordered[max_fields_per_view:] if e[1] in pinned
+        ]
+
     explores_out: dict[str, object] = {}
     for ename in selected:
         edata, vis = explores_by_name[ename], vis_by_exp[ename]
         raw_joins = edata.get("joins")
+        forwarded_tls = exp_turtle_looks.get(ename, [])
+        pinned_fields = _turtle_look_fields(forwarded_tls) if forwarded_tls else set()
         exp_views_raw: dict[str, dict[str, list[tuple[float, str, dict[str, object]]]]] = {}
         for kind, items in (("dimensions", vis.dimensions), ("measures", vis.measures)):
             for item in items:
@@ -478,14 +561,7 @@ def build_schema_context(
 
         exp_views_out = {
             vname: {
-                kind: {
-                    fname: fmeta
-                    for _, fname, fmeta in (
-                        sorted(entries, key=lambda x: (-x[0], x[1]))[:max_fields_per_view]
-                        if q_tokens and max_fields_per_view > 0 and len(entries) > max_fields_per_view
-                        else entries
-                    )
-                }
+                kind: {fname: fmeta for _, fname, fmeta in _prune_entries(entries, pinned_fields)}
                 for kind, entries in kinds.items()
             }
             for vname, kinds in sorted(exp_views_raw.items())
@@ -509,6 +585,8 @@ def build_schema_context(
             exp_entry["tags"] = exp_tags
         if isinstance(exp_af := edata.get("always_filter"), list) and exp_af:
             exp_entry["always_filter"] = exp_af
+        if forwarded_tls:
+            exp_entry["turtle_looks"] = forwarded_tls
         explores_out[ename] = exp_entry
 
     semantic_collisions = _detect_semantic_collisions(
