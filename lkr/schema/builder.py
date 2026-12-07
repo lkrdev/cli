@@ -240,22 +240,18 @@ def _norm_filter_pairs(raw: object) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(pairs))
 
 
-def _is_certified(edata: dict[str, object], item: dict[str, object]) -> bool:
-    return "certified" in {
-        t.lower() for t in (*_str_list(edata.get("tags")), *_str_list(item.get("tags")))
-    }
-
-
 # ponytail: whitespace-normalized SQL string diff; upgrade to sqlglot canonical AST if cosmetic SQL diffs cause false collisions.
 def _field_fingerprint(
-    edata: dict[str, object], item: dict[str, object]
+    item: dict[str, object],
+    exp_always_filter: tuple[tuple[str, str], ...],
+    exp_sql_always_where: str,
 ) -> tuple[str, str, tuple[tuple[str, str], ...], tuple[tuple[str, str], ...], str]:
     return (
         str(item.get("type") or ""),
         _norm_ws(item.get("sql")),
         _norm_filter_pairs(item.get("filters")),
-        _norm_filter_pairs(edata.get("always_filter")),
-        _norm_ws(edata.get("sql_always_where")),
+        exp_always_filter,
+        exp_sql_always_where,
     )
 
 
@@ -296,14 +292,21 @@ def _detect_semantic_collisions(
 
     for ename in target_explores:
         edata, vis = explores_by_name[ename], vis_by_exp[ename]
+        explore_certified = "certified" in {t.lower() for t in _str_list(edata.get("tags"))}
+        exp_af_raw = edata.get("always_filter")
+        exp_af_list = exp_af_raw if isinstance(exp_af_raw, list) else []
+        exp_af_norm = _norm_filter_pairs(exp_af_raw)
+        exp_saw = _norm_ws(edata.get("sql_always_where"))
         fields = (vis.dimensions + vis.measures) if q_tokens else vis.measures
         for item in fields:
             fname = str(item["name"])
             fscore = exp_field_scores[ename].get(fname, 0.0)
             if q_tokens and fscore <= 0.0:
                 continue
-            certified = _is_certified(edata, item)
-            fp = _field_fingerprint(edata, item)
+            certified = explore_certified or "certified" in {
+                t.lower() for t in _str_list(item.get("tags"))
+            }
+            fp = _field_fingerprint(item, exp_af_norm, exp_saw)
             candidate: dict[str, object] = {
                 "explore": ename,
                 "field": fname,
@@ -311,9 +314,7 @@ def _detect_semantic_collisions(
                 "type": str(item.get("type") or ""),
                 "sql": _norm_ws(item.get("sql")),
                 "filters": item.get("filters") if isinstance(item.get("filters"), list) else [],
-                "always_filter": edata.get("always_filter")
-                if isinstance(edata.get("always_filter"), list)
-                else [],
+                "always_filter": exp_af_list,
             }
             rank_key = (-fscore, not certified, fname)
             for term in _canonical_terms(item):
