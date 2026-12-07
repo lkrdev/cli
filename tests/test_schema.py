@@ -1521,6 +1521,15 @@ def test_build_schema_context_and_cli_commands(tmp_path: Path) -> None:
         ctx["candidate_merge_keys"]
     )
     assert _dig(ctx, "explores", "order_items", "base_view") == "order_items"
+    assert "views" not in ctx
+    assert "products.category" in cast(
+        "dict[str, object]",
+        _dig(ctx, "explores", "order_items", "views", "products", "dimensions"),
+    )
+    assert "inventory_items.count" in cast(
+        "dict[str, object]",
+        _dig(ctx, "explores", "inventory_items", "views", "inventory_items", "measures"),
+    )
 
     explores_file = tmp_path / "explores.json"
     explores_file.write_text(json.dumps(explores_list))
@@ -1572,6 +1581,162 @@ def test_build_schema_context_and_cli_commands(tmp_path: Path) -> None:
     assert parsed_val["valid"] is True
     sq0_norm = parsed_val["normalized_query"]["source_queries"][0]["query"]
     assert sq0_norm["limit"] == "5000" and sq0_norm["sorts"] == ["order_items.total_sale_price desc"]
+
+
+def test_build_schema_context_semantic_collisions_and_cli_gate(tmp_path: Path) -> None:
+    def _make_explores(
+        *,
+        ledger_sql: str = "${TABLE}.amount - ${TABLE}.refunds",
+        ledger_tags: list[str] | None = None,
+        ledger_filters: list[dict[str, str]] | None = None,
+        orders_always_filter: list[dict[str, str]] | None = None,
+        orders_tags: list[str] | None = None,
+        orders_field_name: str = "orders.net_revenue",
+        ledger_field_name: str = "ledger.net_revenue",
+        orders_extra_dims: list[dict[str, object]] | None = None,
+    ) -> list[dict[str, object]]:
+        return [
+            {
+                "name": "orders",
+                "view_name": "orders",
+                "label": "Orders",
+                "tags": orders_tags if orders_tags is not None else ["certified"],
+                "always_filter": orders_always_filter or [],
+                "fields": {
+                    "dimensions": orders_extra_dims or [],
+                    "measures": [
+                        {
+                            "name": orders_field_name,
+                            "type": "sum",
+                            "label_short": "Net Revenue",
+                            "sql": "${TABLE}.amount - ${TABLE}.discount",
+                            "tags": ["certified"] if orders_tags is None else [],
+                        }
+                    ],
+                },
+            },
+            {
+                "name": "finance_ledger",
+                "view_name": "ledger",
+                "label": "Finance Ledger",
+                "tags": ledger_tags if ledger_tags is not None else ["certified"],
+                "fields": {
+                    "dimensions": [],
+                    "measures": [
+                        {
+                            "name": ledger_field_name,
+                            "type": "sum",
+                            "label_short": "Net Revenue",
+                            "synonyms": ["net sales"],
+                            "sql": ledger_sql,
+                            "filters": ledger_filters or [],
+                        }
+                    ],
+                },
+            },
+        ]
+
+    # 1. Two certified Explores matching "net revenue" with different SQL -> severity == "disambiguate"
+    disambig_explores = _make_explores(
+        orders_always_filter=[{"name": "orders.status", "value": "Complete"}],
+        orders_field_name="shared.net_revenue",
+        ledger_field_name="shared.net_revenue",
+    )
+    ctx_disambig = build_schema_context("ecommerce", disambig_explores, prompt="net revenue")
+    assert _dig(ctx_disambig, "explores", "orders", "tags") == ["certified"]
+    assert _dig(ctx_disambig, "explores", "orders", "always_filter") == [
+        {"name": "orders.status", "value": "Complete"}
+    ]
+    # Shared view.field with diverging SQL is preserved under each explore's views (never dropped)
+    assert _dig(
+        ctx_disambig, "explores", "orders", "views", "shared", "measures", "shared.net_revenue", "sql"
+    ) == "${TABLE}.amount - ${TABLE}.discount"
+    assert _dig(
+        ctx_disambig, "explores", "finance_ledger", "views", "shared", "measures", "shared.net_revenue", "sql"
+    ) == "${TABLE}.amount - ${TABLE}.refunds"
+
+    collisions = cast("list[dict[str, object]]", ctx_disambig["semantic_collisions"])
+    assert len(collisions) == 1
+    assert collisions[0]["term"] == "net revenue"
+    assert collisions[0]["severity"] == "disambiguate"
+    cands = cast("list[dict[str, object]]", collisions[0]["candidates"])
+    assert len(cands) == 2 and all(c["certified"] is True for c in cands)
+
+    # 2. Identical logic fingerprint (whitespace differences normalized) -> no collision
+    identical = _make_explores(ledger_sql="  ${TABLE}.amount  -  ${TABLE}.discount ")
+    ctx_ident = build_schema_context("ecommerce", identical, prompt="net revenue")
+    assert ctx_ident["semantic_collisions"] == []
+
+    # 3. Same SQL but different measure filters -> collision
+    diff_filter = _make_explores(
+        ledger_sql="${TABLE}.amount - ${TABLE}.discount",
+        ledger_filters=[{"field": "ledger.posted", "condition": "Yes"}],
+    )
+    ctx_df = build_schema_context("ecommerce", diff_filter, prompt="net revenue")
+    df_cols = cast("list[dict[str, object]]", ctx_df["semantic_collisions"])
+    assert len(df_cols) == 1 and df_cols[0]["severity"] == "disambiguate"
+
+    # 4. One certified + one uncertified with different logic -> severity == "warn"
+    one_cert = _make_explores(ledger_tags=[])
+    ctx_warn = build_schema_context("ecommerce", one_cert, prompt="net revenue")
+    warn_cols = cast("list[dict[str, object]]", ctx_warn["semantic_collisions"])
+    assert len(warn_cols) == 1 and warn_cols[0]["severity"] == "warn"
+
+    # 5. Zero certified: tied score -> disambiguate; outside tie band -> warn
+    uncert_tie = _make_explores(orders_tags=[], ledger_tags=[])
+    ctx_tie = build_schema_context("ecommerce", uncert_tie, prompt="net revenue")
+    assert cast("list[dict[str, object]]", ctx_tie["semantic_collisions"])[0]["severity"] == "disambiguate"
+
+    uncert_nontie = _make_explores(
+        orders_tags=[],
+        ledger_tags=[],
+        orders_extra_dims=[{"name": "orders.region", "type": "string", "label": "Region"}],
+    )
+    ctx_nontie = build_schema_context("ecommerce", uncert_nontie, prompt="net revenue by orders region")
+    assert cast("list[dict[str, object]]", ctx_nontie["semantic_collisions"])[0]["severity"] == "warn"
+
+    # 6. Static model audit (no prompt) detects conflicting measures across explores
+    ctx_static = build_schema_context("ecommerce", one_cert)
+    static_cols = cast("list[dict[str, object]]", ctx_static["semantic_collisions"])
+    assert len(static_cols) == 1 and static_cols[0]["severity"] == "warn"
+
+    # 7. CLI --fail-on-collisions exits 1 on "disambiguate" and 0 on "warn" / clean
+    disambig_file = tmp_path / "disambig.json"
+    disambig_file.write_text(json.dumps(disambig_explores), encoding="utf-8")
+    res_fail = runner.invoke(
+        app,
+        [
+            "schema",
+            "context",
+            "--model",
+            "ecommerce",
+            "--explore-file",
+            str(disambig_file),
+            "--prompt",
+            "net revenue",
+            "--fail-on-collisions",
+        ],
+    )
+    assert res_fail.exit_code == 1
+    assert json.loads(res_fail.stdout)["semantic_collisions"][0]["severity"] == "disambiguate"
+
+    warn_file = tmp_path / "warn.json"
+    warn_file.write_text(json.dumps(one_cert), encoding="utf-8")
+    res_ok = runner.invoke(
+        app,
+        [
+            "schema",
+            "context",
+            "--model",
+            "ecommerce",
+            "--explore-file",
+            str(warn_file),
+            "--prompt",
+            "net revenue",
+            "--fail-on-collisions",
+        ],
+    )
+    assert res_ok.exit_code == 0, res_ok.output
 
 
 

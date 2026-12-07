@@ -301,6 +301,13 @@ def context_command(
             help="Maximum dimensions/measures to include per view when --prompt is set",
         ),
     ] = 35,
+    fail_on_collisions: Annotated[
+        bool,
+        typer.Option(
+            "--fail-on-collisions",
+            help="Exit non-zero if any semantic collision has severity 'disambiguate'",
+        ),
+    ] = False,
 ) -> None:
     """Prune LookML Explores and fields into a compact local BM25 context catalog."""
     if explore_file is not None:
@@ -320,3 +327,8 @@ def context_command(
         max_fields_per_view=max_fields_per_view,
     )
     typer.echo(json.dumps(catalog, indent=2))
+    collisions = catalog.get("semantic_collisions")
+    if fail_on_collisions and isinstance(collisions, list) and any(
+        isinstance(c, dict) and c.get("severity") == "disambiguate" for c in collisions
+    ):
+        raise typer.Exit(1)

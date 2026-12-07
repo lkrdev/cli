@@ -207,6 +207,7 @@ $ lkr schema context [OPTIONS]
 * `-p, --prompt <str>`: User analytics question for BM25 ranking
 * `--top-explores <int>`: Number of top Explores to include  [default: 3]
 * `--max-fields-per-view <int>`: Maximum dimensions/measures to include per view when --prompt is set  [default: 35]
+* `--fail-on-collisions`: Exit non-zero if any semantic collision has severity &#x27;disambiguate&#x27;
 * `--help`: Show this message and exit.
 
 ## `lkr mcp`
