@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
 
@@ -15,9 +16,10 @@ def resolve_gcp_token(explicit_token: str | None = None) -> str:
     )
     if token:
         return token.strip()
+    gcloud_bin = shutil.which("gcloud") or "gcloud"
     for cmd in (
-        ["gcloud", "auth", "application-default", "print-access-token"],
-        ["gcloud", "auth", "print-access-token"],
+        [gcloud_bin, "auth", "application-default", "print-access-token"],
+        [gcloud_bin, "auth", "print-access-token"],
     ):
         try:
             proc = subprocess.run(

@@ -354,7 +354,7 @@ def context_command(
     if kc_file is not None:
         try:
             kc_entries = load_kc_entries(kc_file)
-        except (FileNotFoundError, json.JSONDecodeError) as e:
+        except (OSError, json.JSONDecodeError) as e:
             logger.error(f"Failed to load KC file {kc_file}: {e}")
             raise typer.Exit(1)
     elif kc_project is not None:

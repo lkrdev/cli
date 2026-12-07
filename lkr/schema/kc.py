@@ -241,7 +241,12 @@ def search_kc_entries(
         raise RuntimeError(
             f"Dataplex searchEntries failed (HTTP {resp.status_code}): {resp.text[:300]}"
         )
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError as e:
+        raise RuntimeError(
+            f"Dataplex searchEntries returned invalid JSON (HTTP {resp.status_code}): {resp.text[:300]}"
+        ) from e
     results = data.get("results") if isinstance(data, dict) else None
     return [
         parse_kc_entry(item)
