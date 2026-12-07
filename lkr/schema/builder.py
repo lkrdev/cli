@@ -1,5 +1,6 @@
 import copy
 import re
+from collections.abc import Sequence
 
 from lkr.codemode.type import _get_swagger_data
 from lkr.schema.dynamic_fields import build_dynamic_fields_schema
@@ -16,6 +17,7 @@ from lkr.schema.filter_expressions import (
     FILTER_EXPRESSION_DEFS,
     build_filters_schema,
 )
+from lkr.schema.kc import KcEntry, rerank_explores_with_kc
 
 
 def build_query_body_schema(
@@ -277,11 +279,13 @@ def _detect_semantic_collisions(
     exp_field_scores: dict[str, dict[str, float]],
     ranked: list[str],
     q_tokens: set[str],
+    kc_certified_explores: set[str] | None = None,
 ) -> list[dict[str, object]]:
     target_explores = (
         [e for e in ranked if exp_scores.get(e, 0.0) > 0] if q_tokens else ranked
     )
     top_score = exp_scores.get(ranked[0], 0.0) if ranked else 0.0
+    kc_certs = kc_certified_explores or set()
     grouped: dict[
         str,
         dict[
@@ -292,7 +296,9 @@ def _detect_semantic_collisions(
 
     for ename in target_explores:
         edata, vis = explores_by_name[ename], vis_by_exp[ename]
-        explore_certified = "certified" in {t.lower() for t in _str_list(edata.get("tags"))}
+        explore_certified = ename in kc_certs or "certified" in {
+            t.lower() for t in _str_list(edata.get("tags"))
+        }
         exp_af_raw = edata.get("always_filter")
         exp_af_list = exp_af_raw if isinstance(exp_af_raw, list) else []
         exp_af_norm = _norm_filter_pairs(exp_af_raw)
@@ -449,10 +455,14 @@ def build_schema_context(
     top_explores: int = 3,
     max_fields_per_view: int = 35,
     max_quick_start_queries: int = 5,
+    kc_entries: Sequence[KcEntry] | None = None,
 ) -> dict[str, object]:
-    """Build a pruned LookML catalog with explore-scoped views, joins, quick starts, merge keys, and semantic collisions."""
+    """Build a pruned LookML catalog with explore-scoped views, joins, quick starts, KC metadata, merge keys, and semantic collisions."""
     explores_by_name = normalize_explores_map(model, explores_data)
     q_tokens = set(_tokenize(prompt or ""))
+    kc_matches = (
+        rerank_explores_with_kc(model, explores_by_name, kc_entries) if kc_entries else {}
+    )
 
     def _score_field(f: dict[str, object]) -> float:
         if not q_tokens:
@@ -492,7 +502,13 @@ def build_schema_context(
         tl_boost = min(scored_tls[0][0], 2.0) if (q_tokens and scored_tls) else 0.0
         if scored_tls:
             exp_turtle_looks[ename] = [c for _, c in scored_tls]
-        exp_scores[ename] = top10 + (2.0 if (q_tokens and (q_tokens & b_tokens)) else 0.0) + tl_boost
+        kc_boost = kc_matches[ename]["boost"] if ename in kc_matches else 0.0
+        exp_scores[ename] = (
+            top10
+            + (2.0 if (q_tokens and (q_tokens & b_tokens)) else 0.0)
+            + tl_boost
+            + kc_boost
+        )
 
     ranked = sorted(explores_by_name, key=lambda e: (-exp_scores.get(e, 0.0), e))
     if top_explores > 0 and len(ranked) > top_explores:
@@ -588,10 +604,23 @@ def build_schema_context(
             exp_entry["always_filter"] = exp_af
         if forwarded_tls:
             exp_entry["turtle_looks"] = forwarded_tls
+        if kc_hit := kc_matches.get(ename):
+            exp_entry["kc"] = {
+                "certified": kc_hit["certified"],
+                "glossary_terms": kc_hit["glossary_terms"],
+                "entry_fqn": kc_hit["entry_fqn"],
+            }
         explores_out[ename] = exp_entry
 
+    kc_certified_explores = {e for e, m in kc_matches.items() if m["certified"]}
     semantic_collisions = _detect_semantic_collisions(
-        explores_by_name, vis_by_exp, exp_scores, exp_field_scores, ranked, q_tokens
+        explores_by_name,
+        vis_by_exp,
+        exp_scores,
+        exp_field_scores,
+        ranked,
+        q_tokens,
+        kc_certified_explores=kc_certified_explores,
     )
 
     return {

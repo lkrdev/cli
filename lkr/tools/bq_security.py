@@ -1,7 +1,5 @@
 import json
-import os
 import re
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, cast
@@ -38,6 +36,7 @@ from lkr.parse.sql_to_lookml import (
     _parse_lookml_table_name,
 )
 from lkr.tools.classes import UserAttributeUpdater
+from lkr.utils import resolve_gcp_token  # noqa: F401
 
 SECURITY_ARTIFACT_NAMESPACE = "lkr_bq_security_sync"
 SECURITY_HEADER = (
@@ -191,31 +190,6 @@ def _normalize_policy_tag_key(tag_path: str) -> tuple[str, str, str] | None:
 def _taxonomy_from_policy_tag(tag_path: str) -> str | None:
     m = re.match(r"^(projects/[^/]+/locations/[^/]+/taxonomies/[^/]+)", tag_path)
     return m.group(1) if m else None
-
-
-def resolve_gcp_token(explicit_token: str | None = None) -> str:
-    token = (
-        explicit_token
-        or os.getenv("GCP_ACCESS_TOKEN")
-        or os.getenv("GOOGLE_OAUTH_ACCESS_TOKEN")
-    )
-    if token:
-        return token.strip()
-    for cmd in (
-        ["gcloud", "auth", "application-default", "print-access-token"],
-        ["gcloud", "auth", "print-access-token"],
-    ):
-        try:
-            proc = subprocess.run(
-                cmd, capture_output=True, text=True, check=False, timeout=15
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                return proc.stdout.strip()
-        except Exception as e:  # noqa: BLE001
-            logger.debug(f"gcloud token probe notice ({cmd[0]}): {e}")
-    raise ValueError(
-        "No GCP access token available. Pass --gcp-token or set GCP_ACCESS_TOKEN."
-    )
 
 
 def _extract_denied_permission(payload: object, raw_text: str) -> tuple[str | None, str | None, str]:

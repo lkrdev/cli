@@ -208,6 +208,11 @@ $ lkr schema context [OPTIONS]
 * `--top-explores <int>`: Number of top Explores to include  [default: 3]
 * `--max-fields-per-view <int>`: Maximum dimensions/measures to include per view when --prompt is set  [default: 35]
 * `--fail-on-collisions`: Exit non-zero if any semantic collision has severity &#x27;disambiguate&#x27;
+* `--kc-project <str>`: GCP project ID for live Dataplex Universal Catalog searchEntries reranking
+* `--kc-location <str>`: Dataplex location for --kc-project (default: global)  [default: global]
+* `--kc-scope <str>`: Optional Dataplex searchEntries scope (e.g. projects/&lt;p&gt; or organizations/&lt;org&gt;)
+* `--gcp-token <str>`: Explicit GCP OAuth access token for Dataplex (defaults to env/gcloud ADC)
+* `--kc-file <path>`: Path to pre-fetched Knowledge Catalog entries JSON for deterministic offline reranking
 * `--help`: Show this message and exit.
 
 ## `lkr mcp`
