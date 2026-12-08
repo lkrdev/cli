@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated, Literal, cast
 
 import typer
 from looker_sdk.sdk.api40.methods import Looker40SDK
@@ -9,6 +9,7 @@ from lkr.auth_service import get_auth
 from lkr.classes import LkrCtxObj
 from lkr.logger import logger
 from lkr.schema.builder import build_explore_query_schema, build_schema_context
+from lkr.schema.eval import format_eval_report, load_eval_cases, run_schema_eval
 from lkr.schema.kc import KcEntry, load_kc_entries, search_kc_entries
 from lkr.schema.validator import (
     ValidationResult,
@@ -19,6 +20,7 @@ from lkr.schema.validator import (
 
 __all__ = [
     "context_command",
+    "eval_command",
     "generate_command",
     "group",
     "validate_command",
@@ -392,4 +394,136 @@ def context_command(
     if fail_on_collisions and isinstance(collisions, list) and any(
         isinstance(c, dict) and c.get("severity") == "disambiguate" for c in collisions
     ):
+        raise typer.Exit(1)
+
+
+@group.command(name="eval")
+def eval_command(
+    ctx: typer.Context,
+    cases: Annotated[
+        Path,
+        typer.Option("--cases", help="Path to golden NL eval cases (.jsonl or .json)"),
+    ],
+    model: Annotated[
+        str | None,
+        typer.Option("--model", "-m", help="Default LookML model name"),
+    ] = None,
+    path: Annotated[
+        Path | None,
+        typer.Option("--path", help="Path to local LookML repository directory"),
+    ] = None,
+    explore_file: Annotated[
+        Path | None,
+        typer.Option("--explore-file", "-f", help="Path to local lookml-to-api JSON file"),
+    ] = None,
+    kc_file: Annotated[
+        Path | None,
+        typer.Option("--kc-file", help="Path to pre-fetched Knowledge Catalog JSON file"),
+    ] = None,
+    top_explores: Annotated[
+        int,
+        typer.Option("--top-explores", help="Number of top Explores returned per case"),
+    ] = 3,
+    max_fields_per_view: Annotated[
+        int,
+        typer.Option(
+            "--max-fields-per-view",
+            help="Maximum dimensions/measures per view per case",
+        ),
+    ] = 35,
+    runner_cmd: Annotated[
+        str | None,
+        typer.Option(
+            "--runner-cmd",
+            help="Optional external command receiving {case, context} JSON on stdin and returning Looker query JSON on stdout",
+        ),
+    ] = None,
+    min_explore_recall: Annotated[
+        float | None,
+        typer.Option("--min-explore-recall", help="Fail CI if Explore Recall@K falls below threshold"),
+    ] = None,
+    min_field_recall: Annotated[
+        float | None,
+        typer.Option("--min-field-recall", help="Fail CI if Field Recall falls below threshold"),
+    ] = None,
+    min_top1_accuracy: Annotated[
+        float | None,
+        typer.Option("--min-top1-accuracy", help="Fail CI if Explore Top-1 Accuracy falls below threshold"),
+    ] = None,
+    min_disambiguation_accuracy: Annotated[
+        float | None,
+        typer.Option(
+            "--min-disambiguation-accuracy",
+            help="Fail CI if Disambiguation Accuracy falls below threshold",
+        ),
+    ] = None,
+    output_format: Annotated[
+        Literal["text", "json"],
+        typer.Option("--format", help="Output format: text or json"),
+    ] = "text",
+) -> None:
+    """Evaluate offline NL-to-Explore/field retrieval quality against golden cases."""
+    try:
+        eval_cases = load_eval_cases(cases)
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as e:
+        logger.error(f"Failed to load eval cases from {cases}: {e}")
+        raise typer.Exit(1)
+
+    kc_entries: list[KcEntry] | None = None
+    if kc_file is not None:
+        try:
+            kc_entries = load_kc_entries(kc_file)
+        except (OSError, json.JSONDecodeError) as e:
+            logger.error(f"Failed to load KC file {kc_file}: {e}")
+            raise typer.Exit(1)
+
+    resolved_model = model or next(
+        (str(c["model"]) for c in eval_cases if isinstance(c.get("model"), str) and c["model"]),
+        None,
+    )
+    try:
+        if explore_file is not None:
+            explores_data = _load_explore_data(ctx, resolved_model or "", "", explore_file)
+        else:
+            from lkr.parse.lookml_to_api import parse_lookml_to_api
+
+            repo_dir = path if path is not None else Path(".")
+            explores_data = parse_lookml_to_api(
+                repo_dir, model=resolved_model, exclude_hidden=True
+            ).model_dump(exclude_none=True)
+
+        report = run_schema_eval(
+            eval_cases,
+            explores_data,
+            default_model=resolved_model,
+            kc_entries=kc_entries,
+            top_explores=top_explores,
+            max_fields_per_view=max_fields_per_view,
+            runner_cmd=runner_cmd,
+        )
+    except (OSError, ValueError, RuntimeError) as e:
+        logger.error(str(e))
+        raise typer.Exit(1)
+
+    if output_format == "json":
+        typer.echo(json.dumps(report, indent=2))
+    else:
+        typer.echo(format_eval_report(report))
+
+    metrics = m if isinstance(m := report.get("metrics"), dict) else {}
+    thresholds: list[tuple[str, float | None]] = [
+        ("explore_recall", min_explore_recall),
+        ("field_recall", min_field_recall),
+        ("explore_top1_accuracy", min_top1_accuracy),
+        ("disambiguation_accuracy", min_disambiguation_accuracy),
+    ]
+    failed = False
+    for metric_name, threshold in thresholds:
+        if threshold is None:
+            continue
+        actual = metrics.get(metric_name)
+        if isinstance(actual, (int, float)) and actual < threshold:
+            logger.error(f"Eval threshold failed: {metric_name}={actual:.4f} < {threshold:.4f}")
+            failed = True
+    if failed:
         raise typer.Exit(1)
