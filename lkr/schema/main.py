@@ -9,6 +9,7 @@ from lkr.auth_service import get_auth
 from lkr.classes import LkrCtxObj
 from lkr.logger import logger
 from lkr.schema.builder import build_explore_query_schema, build_schema_context
+from lkr.schema.kc import KcEntry, load_kc_entries, search_kc_entries
 from lkr.schema.validator import (
     ValidationResult,
     validate_batch_queries,
@@ -308,8 +309,67 @@ def context_command(
             help="Exit non-zero if any semantic collision has severity 'disambiguate'",
         ),
     ] = False,
+    kc_project: Annotated[
+        str | None,
+        typer.Option(
+            "--kc-project",
+            help="GCP project ID for live Dataplex Universal Catalog searchEntries reranking",
+        ),
+    ] = None,
+    kc_location: Annotated[
+        str,
+        typer.Option(
+            "--kc-location",
+            help="Dataplex location for --kc-project (default: global)",
+        ),
+    ] = "global",
+    kc_scope: Annotated[
+        str | None,
+        typer.Option(
+            "--kc-scope",
+            help="Optional Dataplex searchEntries scope (e.g. projects/<p> or organizations/<org>)",
+        ),
+    ] = None,
+    gcp_token: Annotated[
+        str | None,
+        typer.Option(
+            "--gcp-token",
+            help="Explicit GCP OAuth access token for Dataplex (defaults to env/gcloud ADC)",
+        ),
+    ] = None,
+    kc_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--kc-file",
+            help="Path to pre-fetched Knowledge Catalog entries JSON for deterministic offline reranking",
+        ),
+    ] = None,
 ) -> None:
     """Prune LookML Explores and fields into a compact local BM25 context catalog."""
+    if kc_file is not None and kc_project is not None:
+        logger.error("Cannot specify both --kc-file and --kc-project")
+        raise typer.Exit(1)
+
+    kc_entries: list[KcEntry] | None = None
+    if kc_file is not None:
+        try:
+            kc_entries = load_kc_entries(kc_file)
+        except (OSError, json.JSONDecodeError) as e:
+            logger.error(f"Failed to load KC file {kc_file}: {e}")
+            raise typer.Exit(1)
+    elif kc_project is not None:
+        try:
+            kc_entries = search_kc_entries(
+                prompt or model,
+                kc_project,
+                location=kc_location,
+                scope=kc_scope,
+                gcp_token=gcp_token,
+            )
+        except (RuntimeError, ValueError) as e:
+            logger.error(str(e))
+            raise typer.Exit(1)
+
     if explore_file is not None:
         explores_data = _load_explore_data(ctx, model, "", explore_file)
     else:
@@ -325,6 +385,7 @@ def context_command(
         prompt=prompt,
         top_explores=top_explores,
         max_fields_per_view=max_fields_per_view,
+        kc_entries=kc_entries,
     )
     typer.echo(json.dumps(catalog, indent=2))
     collisions = catalog.get("semantic_collisions")

@@ -1840,6 +1840,176 @@ def test_build_schema_context_forwards_and_ranks_turtle_looks() -> None:
     assert len(cast("list[dict[str, object]]", _dig(ctx_no_prompt, "explores", "orders", "turtle_looks"))) == 2
 
 
+def test_kc_search_entries_rerank_and_cli_kc_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from lkr.schema.kc import search_kc_entries
+
+    dataplex_payload: dict[str, object] = {
+        "results": [
+            {
+                "linkedResource": "//bigquery.googleapis.com/projects/acme-prod/datasets/finance/tables/ledger_entries",
+                "dataplexEntry": {
+                    "name": "projects/acme-prod/locations/us/entryGroups/@bigquery/entries/ledger",
+                    "fullyQualifiedName": "bigquery:acme-prod.finance.ledger_entries",
+                    "entryType": "projects/dataplex-types/locations/global/entryTypes/bigquery-table",
+                    "entrySource": {
+                        "displayName": "Finance Ledger Entries",
+                        "description": "Official GAAP ledger",
+                        "resource": "//bigquery.googleapis.com/projects/acme-prod/datasets/finance/tables/ledger_entries",
+                    },
+                    "aspects": {
+                        "acme-prod.global.governance-certification": {
+                            "data": {"status": "certified"}
+                        },
+                        "acme-prod.global.business-glossary": {
+                            "data": {"terms": [{"displayName": "Net Revenue"}]}
+                        },
+                    },
+                },
+            },
+            {
+                "dataplexEntry": {
+                    "fullyQualifiedName": "looker:prod.ecommerce::orders_v2",
+                    "entryType": "projects/acme-prod/locations/global/entryTypes/looker-explore",
+                    "entrySource": {
+                        "displayName": "Orders V2",
+                        "labels": {"certified": "true"},
+                    },
+                }
+            },
+        ]
+    }
+
+    class _FakeResp:
+        def __init__(self, status_code: int, body: dict[str, object], text: str = "") -> None:
+            self.status_code = status_code
+            self._body = body
+            self.text = text
+
+        def json(self) -> dict[str, object]:
+            return self._body
+
+    captured: dict[str, object] = {}
+
+    def _fake_post(url: str, **kwargs: object) -> _FakeResp:
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return _FakeResp(200, dataplex_payload)
+
+    monkeypatch.setattr("lkr.schema.kc.requests.post", _fake_post)
+    entries = search_kc_entries(
+        "net revenue",
+        "acme-prod",
+        scope="projects/acme-prod",
+        gcp_token="tok-123",
+    )
+    assert captured["url"] == "https://dataplex.googleapis.com/v1/projects/acme-prod/locations/global:searchEntries"
+    assert len(entries) == 2
+    assert entries[0]["table_fqn"] == "acme-prod.finance.ledger_entries"
+    assert entries[0]["certified"] is True
+    assert entries[0]["matched_terms"] == ["Net Revenue"]
+    assert entries[1]["looker_explore"] == "ecommerce::orders_v2"
+    assert entries[1]["certified"] is True
+
+    # 403 error surfaces clear guidance
+    monkeypatch.setattr(
+        "lkr.schema.kc.requests.post",
+        lambda *_a, **_kw: _FakeResp(403, {"error": {"message": "Permission denied"}}),
+    )
+    with pytest.raises(RuntimeError, match="HTTP 403"):
+        search_kc_entries("net revenue", "acme-prod", gcp_token="tok-123")
+
+    # Reranking promotes KC-certified Explore (by physical table match) over uncertified lexical tie
+    explores: list[dict[str, object]] = [
+        {
+            "name": "a_shadow_orders",
+            "view_name": "shadow_orders",
+            "label": "Shadow Orders",
+            "sql_table_name": "`acme-prod.staging.orders_raw`",
+            "fields": {
+                "dimensions": [],
+                "measures": [
+                    {
+                        "name": "shadow_orders.net_revenue",
+                        "type": "sum",
+                        "label_short": "Net Revenue",
+                        "sql": "${TABLE}.raw_amount",
+                    }
+                ],
+            },
+        },
+        {
+            "name": "z_finance_ledger",
+            "view_name": "ledger",
+            "label": "Finance Ledger",
+            "sql_table_name": "`acme-prod.finance.ledger_entries`",
+            "fields": {
+                "dimensions": [],
+                "measures": [
+                    {
+                        "name": "ledger.net_revenue",
+                        "type": "sum",
+                        "label_short": "Net Revenue",
+                        "sql": "${TABLE}.gaap_amount",
+                    }
+                ],
+            },
+        },
+    ]
+
+    ctx = build_schema_context("ecommerce", explores, prompt="net revenue", kc_entries=entries)
+    explores_map = cast("dict[str, dict[str, object]]", ctx["explores"])
+    assert next(iter(explores_map)) == "z_finance_ledger"
+    assert _dig(ctx, "explores", "z_finance_ledger", "kc", "certified") is True
+    assert _dig(ctx, "explores", "z_finance_ledger", "kc", "glossary_terms") == ["Net Revenue"]
+    # KC certification downgrades single-certified conflict to "warn"
+    collisions = cast("list[dict[str, object]]", ctx["semantic_collisions"])
+    assert len(collisions) == 1 and collisions[0]["severity"] == "warn"
+
+    # CLI --kc-file works offline
+    exp_file = tmp_path / "explores_kc.json"
+    kc_file = tmp_path / "kc.json"
+    exp_file.write_text(json.dumps(explores), encoding="utf-8")
+    kc_file.write_text(json.dumps(dataplex_payload), encoding="utf-8")
+    cli_res = runner.invoke(
+        app,
+        [
+            "schema",
+            "context",
+            "--model",
+            "ecommerce",
+            "--explore-file",
+            str(exp_file),
+            "--prompt",
+            "net revenue",
+            "--kc-file",
+            str(kc_file),
+        ],
+    )
+    assert cli_res.exit_code == 0, cli_res.output
+    cli_json = json.loads(cli_res.stdout)
+    assert next(iter(cli_json["explores"])) == "z_finance_ledger"
+    assert cli_json["explores"]["z_finance_ledger"]["kc"]["certified"] is True
+
+    # Looker FQN match also promotes certified Explore above uncertified tie
+    fqn_explores: list[dict[str, object]] = [
+        {
+            "name": "a_orders_old",
+            "view_name": "orders",
+            "fields": {"dimensions": [], "measures": [{"name": "orders.count", "type": "count", "label": "Count"}]},
+        },
+        {
+            "name": "orders_v2",
+            "view_name": "orders",
+            "fields": {"dimensions": [], "measures": [{"name": "orders.count", "type": "count", "label": "Count"}]},
+        },
+    ]
+    fqn_ctx = build_schema_context("ecommerce", fqn_explores, prompt="count", kc_entries=entries)
+    assert next(iter(cast("dict[str, object]", fqn_ctx["explores"]))) == "orders_v2"
+    assert _dig(fqn_ctx, "explores", "orders_v2", "kc", "certified") is True
+
+
 
 
 
