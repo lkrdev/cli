@@ -1,610 +1,268 @@
-# server.py
-import sys
-import threading
-from datetime import datetime
+import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, cast
 
-import duckdb
 import typer
-from looker_sdk.sdk.api40.models import (
-    SqlQueryCreate,
-    WriteQuery,
-)
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, Field
 
-from lkr.auth_service import get_auth
+from lkr.auth_service import get_auth, is_auth_expired
 from lkr.classes import LkrCtxObj
+from lkr.codemode.type import to_primitive
+from lkr.custom_types import LogLevel
 from lkr.extended_sdk_methods import ExtendedLooker40SDK
-from lkr.logger import logger
-from lkr.mcp.classes import (
-    Connection,
-    Database,
-    Row,
-    Schema,
-    SpectaclesRequest,
-    SpectaclesResponse,
-    Table,
+from lkr.logger import logger, set_log_level
+from lkr.schema.builder import build_schema_context
+from lkr.schema.kc import KcEntry, load_kc_entries, search_kc_entries
+from lkr.schema.validator import (
+    execute_looker_query as _execute_looker_query,
 )
-from lkr.mcp.utils import (
-    conn_registry_path,
-    get_connection_registry_file,
-    get_database_search_file,
-    ok,
-    sql_posix_path,
+from lkr.schema.validator import (
+    validate_merge_query,
 )
-from lkr.utils import deep_get as get
 
-__all__ = ["group"]
+__all__ = ["group", "mcp"]
 
-current_instance: str | None = None
-ctx_lkr: LkrCtxObj | None = None
+# ponytail: single server-scoped Looker auth; add per-request Authorization header passthrough when hosting multi-user Cloud Run MCP.
 
-
-# Create an MCP server
 mcp = FastMCP("lkr:mcp")
-
-group = typer.Typer()
-
-
-# Initialize DuckDB connection
-conn = duckdb.connect(database=":memory:", read_only=False)
-
-# Install and load the FTS extension
-conn.execute("INSTALL 'fts'")
-conn.execute("LOAD 'fts'")
-conn.execute("INSTALL 'json'")
-conn.execute("LOAD 'json'")
+group = typer.Typer(
+    name="mcp",
+    help="Run the Looker schema & query MCP server (stdio or streamable-http)",
+    no_args_is_help=True,
+)
+ctx_lkr: LkrCtxObj | None = None
+_EXPLORES_CACHE: dict[tuple[str, bool, str], dict[str, object]] = {}
 
 
-def get_mcp_sdk(ctx: LkrCtxObj | typer.Context) -> ExtendedLooker40SDK:
-    sdk = get_auth(ctx).get_current_sdk(prompt_refresh_invalid_token=False)
-    sdk.auth.settings.agent_tag += "-mcp"
+def get_mcp_sdk(ctx: LkrCtxObj | None = None) -> ExtendedLooker40SDK:
+    active_ctx = ctx or ctx_lkr or LkrCtxObj(force_oauth=False)
+    sdk = get_auth(active_ctx).get_current_sdk(prompt_refresh_invalid_token=False)
+    tag = sdk.auth.settings.agent_tag or ""
+    if not tag.endswith("-mcp"):
+        sdk.auth.settings.agent_tag = tag + "-mcp"
     return sdk
 
 
-@mcp.tool()
-def get_spectacles(
-    model: Annotated[
-        str,
-        Field(
-            description="the model to run a test query against, you can find this by the filenames in the repository, they will end with .model.lkml. You should not pass in the .model.lkml extension."
-        ),
-    ],
-    explore: Annotated[
-        str,
-        Field(
-            description="the explore to run a test query against, you can find this by finding explore: <name> {} in any file in the repository"
-        ),
-    ],
-    fields: Annotated[
-        list[str],
-        Field(
-            description="this should be the list of fields you want to return from the test query. If the user does not provide them, use all that have changed in your current context. The syntax of the field should be <view>.<field> name. The view will be the name of the view as it appears in the explore, or aliased from it with from or view_name"
-        ),
-    ],
-) -> SpectaclesResponse:
-    """
-    run a spectacles query to validate the changes to the model
-    """
-    req = SpectaclesRequest(model=model, explore=explore, fields=fields)
-    if not ctx_lkr:
-        # logger.error("No Looker context found")
-        raise typer.Exit(1)
-    sdk = get_mcp_sdk(ctx_lkr)
-    returned_sql = None
-    share_url = None
-    result = None
-    try:
-        query = sdk.create_query(
-            body=WriteQuery(
-                model=req.model, view=req.explore, fields=req.fields, limit="0"
-            )
+def _format_error(exc: BaseException) -> str:
+    if isinstance(exc, typer.Exit):
+        return (
+            "Looker authentication failed or expired. "
+            "Run 'lkr auth login' or set LOOKERSDK_* environment variables."
         )
-        if query.id is None:
-            raise RuntimeError("Failed to create query")
+    if isinstance(exc, Exception) and is_auth_expired(exc):
+        return "Your Looker OAuth session has expired. Please run 'lkr auth login' to re-authenticate."
+    return str(exc)
 
-        share_url = f"{sdk.auth.settings.base_url}/x/{query.client_id}"
-        sql = sdk.run_query(query_id=query.id, result_format="sql")
-        new_sql = f"""
-SELECT * FROM (
-    {sql}
-) WHERE 1=2
-"""
-        returned_sql = new_sql
-        create_query = sdk.create_sql_query(
-            body=SqlQueryCreate(
-                model_name=req.model,
-                sql=new_sql,
-            )
+
+def _resolve_explores(
+    model: str,
+    *,
+    path: str | None = None,
+    explore_file: str | None = None,
+) -> dict[str, object] | list[object]:
+    if explore_file:
+        return cast(
+            dict[str, object] | list[object],
+            json.loads(Path(explore_file).read_text(encoding="utf-8")),
         )
-        if create_query.slug is None:
-            raise RuntimeError("Failed to create sql query")
-        result = sdk.run_sql_query(
-            slug=create_query.slug, result_format="json", download="true"
-        )
-        return SpectaclesResponse(
-            success=True, share_url=share_url, sql=returned_sql, result=result
-        )
-    except Exception as e:  # noqa: BLE001
-        return SpectaclesResponse(
-            success=False,
-            error=str(e),
-            share_url=share_url,
-            sql=returned_sql,
-            result=result,
-        )
+    if path:
+        from lkr.parse.lookml_to_api import parse_lookml_to_api
 
+        return parse_lookml_to_api(
+            Path(path), model=model, exclude_hidden=True
+        ).model_dump(exclude_none=True)
 
-class ConnectionRegistry(BaseModel):
-    connections: set[str]
-    databases: set[str]
-    schemas: set[str]
-    tables: set[str]
-    prefix: str = ""
-
-    def append(self, obj: Connection | Database | Schema | Table) -> None:
-        kind: Literal["table", "schema", "database", "connection"]
-        if isinstance(obj, Table):
-            kind, target = "table", self.tables
-        elif isinstance(obj, Schema):
-            kind, target = "schema", self.schemas
-        elif isinstance(obj, Database):
-            kind, target = "database", self.databases
-        else:
-            kind, target = "connection", self.connections
-        target.add(obj.fully_qualified_name)
-        with open(
-            get_connection_registry_file(kind, self.prefix), "a", encoding="utf-8"
-        ) as f:
-            f.write(obj.model_dump_json() + "\n")
-
-    def check(
-        self, type: Literal["connection", "database", "schema", "table"], value: str
-    ) -> bool:
-        if type == "connection":
-            return value in self.connections
-        elif type == "database":
-            return value in self.databases
-        elif type == "schema":
-            return value in self.schemas
-        elif type == "table":
-            return value in self.tables
-        else:
-            raise ValueError(f"Invalid type: {type}")
-
-    def load_connections(self, dt_filter: datetime | None = None) -> None:
-        file = conn_registry_path("connection", self.prefix)
-        logger.debug(f"Loading connections from {file}")
-        sql = f"SELECT connection FROM read_json_auto('{sql_posix_path(file)}')"
-        if dt_filter:
-            sql += f" WHERE updated_at > '{dt_filter.isoformat()}'"
-        try:
-            results = conn.execute(sql).fetchall()
-            for row in results:
-                connection = Connection(connection=row[0])
-                self.connections.add(connection.fully_qualified_name)
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error loading connections from {file}: {e!s}")
-            return
-
-    def load_databases(self, dt_filter: datetime | None = None) -> None:
-        file = conn_registry_path("database", self.prefix)
-        sql = f"SELECT connection, database FROM read_json_auto('{sql_posix_path(file)}')"
-        if dt_filter:
-            sql += f" WHERE updated_at > '{dt_filter.isoformat()}'"
-        try:
-            results = conn.execute(sql).fetchall()
-            for row in results:
-                database = Database(connection=row[0], database=row[1])
-                self.databases.add(database.fully_qualified_name)
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error loading databases from {file}: {e!s}")
-            return
-
-    def load_schemas(self, dt_filter: datetime | None = None) -> None:
-        file = conn_registry_path("schema", self.prefix)
-        sql = f"SELECT connection, database, database_schema_name FROM read_json_auto('{sql_posix_path(file)}')"
-        if dt_filter:
-            sql += f" WHERE updated_at > '{dt_filter.isoformat()}'"
-        try:
-            results = conn.execute(sql).fetchall()
-            for row in results:
-                schema = Schema(
-                    connection=row[0], database=row[1], database_schema_name=row[2]
-                )
-                self.schemas.add(schema.fully_qualified_name)
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error loading schemas from {file}: {e!s}")
-            return
-
-    def load_tables(self, dt_filter: datetime | None = None) -> None:
-        file = conn_registry_path("table", self.prefix)
-        sql = f"SELECT connection, database, database_schema_name, database_table_name FROM read_json_auto('{sql_posix_path(file)}')"
-        if dt_filter:
-            sql += f" WHERE updated_at > '{dt_filter.isoformat()}'"
-        try:
-            results = conn.execute(sql).fetchall()
-            for row in results:
-                table = Table(
-                    connection=row[0],
-                    database=row[1],
-                    database_schema_name=row[2],
-                    database_table_name=row[3],
-                )
-                self.tables.add(table.fully_qualified_name)
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error loading tables from {file}: {e!s}")
-            return
-
-    @classmethod
-    def initialize(cls, prefix: str = "") -> Self:
-        registry = cls(
-            connections=set(),
-            databases=set(),
-            schemas=set(),
-            tables=set(),
-            prefix=prefix,
-        )
-        registry.load_connections()
-        registry.load_databases()
-        registry.load_schemas()
-        registry.load_tables()
-        return registry
-
-
-def populate_looker_connection_search_on_startup(ctx: typer.Context) -> None:
-    """
-    populate the looker connection search
-    """
-    # logger.debug("Populating looker connection search")
-    sdk = get_mcp_sdk(ctx)
-    if not current_instance:
-        logger.error("No current instance found")
-        return
-    url_from_instance = sdk.auth.settings.base_url
-    logger.debug(
-        f"Populating looker connection search for {url_from_instance} from {current_instance}"
+    sdk = get_mcp_sdk()
+    active_ctx = ctx_lkr or LkrCtxObj(force_oauth=False)
+    cache_key = (
+        str(sdk.auth.settings.base_url or ""),
+        not bool(active_ctx.use_production),
+        model,
     )
-    registry = ConnectionRegistry.initialize(prefix=url_from_instance)
-    connections = ok(lambda: sdk.all_connections(), [])
-    for connection in connections:
-        if not connection.name:
-            continue
-        elif registry.check("connection", connection.name):
-            logger.debug(
-                f"Skipping {connection.name} because it already exists in the registry"
-            )
-            continue
-        logger.debug(f"Populating looker connection search for {connection.name}")
-        databases = ok(
-            lambda c_name=connection.name: sdk.connection_databases(c_name or ""), []
-        )
-        for database in databases:
-            if registry.check("database", database):
-                logger.debug(
-                    f"Skipping {database} because it already exists in the registry"
-                )
-                continue
-            logger.debug(f"Populating looker connection search for {database}")
-            schemas = ok(
-                lambda c_name=connection.name, db=database: sdk.connection_schemas(
-                    c_name or "", db, cache=True, fields="name"
-                ),
-                [],
-            )
-            # logger.debug(f"Found {len(schemas)} schemas for {database}")
-            for schema in schemas:
-                if not schema.name:
-                    continue
-                elif registry.check("schema", schema.name):
-                    logger.debug(
-                        f"Skipping {schema.name} because it already exists in the registry"
-                    )
-                    continue
-                logger.debug(f"Populating looker connection search for {schema.name}.")
-                schema_tables = ok(
-                    lambda c_name=connection.name, db=database, s_name=schema.name: sdk.connection_tables(
-                        c_name,
-                        database=db,
-                        schema_name=s_name,
-                        table_limit=100000,
-                    ),
-                    [],
-                )
-                if len(schema_tables) == 0:
-                    continue
-                raw_schema_name = get(schema_tables, "0.name", None)
-                schema_name = (
-                    str(raw_schema_name) if raw_schema_name is not None else ""
-                )
-                # logger.debug(f"Found {len(schema_tables)} tables for {schema.name}")
-                raw_tables = get(schema_tables, "0.tables", [])
-                for table in (raw_tables if isinstance(raw_tables, list) else []):
-                    if registry.check("table", table.name):
-                        # logger.debug(
-                        #     f"Skipping {table.name} because it already exists in the registry"
-                        # )
-                        continue
-                    schema_columns = ok(
-                        lambda c_name=connection.name, db=database, s_name=schema_name, t_name=table.name: sdk.connection_columns(
-                            c_name,
-                            database=db,
-                            schema_name=s_name,
-                            table_names=t_name,
-                            cache=True,
-                        ),
-                        [],
-                    )
-                    raw_columns = get(schema_columns, "0.columns", [])
-                    columns = raw_columns if isinstance(raw_columns, list) else []
-                    logger.debug(
-                        f"Found {len(columns)} columns in {database}.{schema.name}.{table.name}"
-                    )
-                    for column in columns:
-                        Row(
-                            connection=connection.name,
-                            database=database,
-                            database_schema_name=schema_name,
-                            database_table_name=table.name,
-                            database_column_name=column.name,
-                            data_type_database=column.data_type_database,
-                            data_type_looker=column.data_type_looker,
-                        ).append(current_instance)
+    if cache_key in _EXPLORES_CACHE:
+        return _EXPLORES_CACHE[cache_key]
 
-                    registry.append(
-                        Table(
-                            connection=connection.name,
-                            database=database,
-                            database_schema_name=schema_name,
-                            database_table_name=table.name,
-                        )
-                    )
-                registry.append(
-                    Schema(
-                        connection=connection.name,
-                        database=database,
-                        database_schema_name=schema_name,
-                    )
-                )
-            registry.append(
-                Database(
-                    connection=connection.name,
-                    database=database,
-                )
-            )
-
-            if connection.dialect is None:
-                continue
-            if connection.dialect.name == "bigquery_standard_sql":
-                database = "looker-private-demo"
-                schema = "ecomm"
-                ecomm_tables = sdk.connection_tables(
-                    connection.name,
-                    database=database,
-                    schema_name=schema,
-                    table_limit=100000,
-                )
-                if len(ecomm_tables) == 0:
-                    continue
-                raw_ecomm_tables = get(ecomm_tables, "0.tables", [])
-                for table in (
-                    raw_ecomm_tables if isinstance(raw_ecomm_tables, list) else []
-                ):
-                    if registry.check("table", table.name):
-                        # logger.debug(
-                        #     f"Skipping {table.name} because it already exists in the registry"
-                        # )
-                        continue
-                    schema_columns = sdk.connection_columns(
-                        connection.name,
-                        database=database,
-                        schema_name=schema,
-                        table_names=table.name,
-                    )
-                    if len(schema_columns) == 0:
-                        continue
-                    raw_ecomm_cols = get(schema_columns, "0.columns", [])
-                    for column in (
-                        raw_ecomm_cols if isinstance(raw_ecomm_cols, list) else []
-                    ):
-                        Row(
-                            connection=connection.name,
-                            database=database,
-                            database_schema_name=schema,
-                            database_table_name=table.name,
-                            database_column_name=column.name,
-                            data_type_database=column.data_type_database,
-                            data_type_looker=column.data_type_looker,
-                        ).append(current_instance)
-
-        registry.append(
-            Connection(
-                connection=connection.name,
-            )
-        )
-
-
-def load_database_search_file(file_loc: Path) -> None:
-    """
-    load the database search file into a duckdb table and create FTS index
-    """
-    conn.execute(
-        f"""
-        CREATE OR REPLACE TABLE looker_connection_search AS
-        SELECT *
-        FROM read_json_auto('{sql_posix_path(file_loc)}');
-        """
-    )
-
-    # Create FTS index on fully_qualified_name
-    conn.execute(
-        """
-        PRAGMA create_fts_index(
-            'looker_connection_search', -- table
-            'fully_qualified_name', -- index_id
-            'fully_qualified_name' -- columns
-        );
-        """
-    )
-
-
-# Add a dynamic greeting resource
-@mcp.tool()
-def search_fully_qualified_names(
-    search_term: Annotated[
-        str,
-        Field(
-            description="The search term to search for within the fully qualified column name. It will be converted to lowercase before searching. The fully qualified column name includes database, schema, table, and column names.",
-            min_length=1,
-        ),
-    ],
-    database: Annotated[
-        str | None,
-        Field(
-            description="The database to search for within the fully qualified column name. It will be converted to lowercase before searching. The fully qualified column name includes database, schema, table, and column names. If not provided, all databases will be searched. This is synonymous with BigQuery's projects.",
-        ),
-    ] = None,
-    schema_name: Annotated[
-        str | None,
-        Field(
-            alias="schema",
-            description="The schema to search for within the fully qualified column name. It will be converted to lowercase before searching. The fully qualified column name includes database, schema, table, and column names. If not provided, all schemas will be searched. This is synonymous with BigQuery's datasets.",
-        ),
-    ] = None,
-    table: Annotated[
-        str | None,
-        Field(
-            description="The table to search for within the fully qualified column name. It will be converted to lowercase before searching. The fully qualified column name includes database, schema, table, and column names. If not provided, all tables will be searched.",
-        ),
-    ] = None,
-    limit: Annotated[
-        int,
-        Field(
-            description="The number of results to return. If not provided, the default is 100.",
-            default=100,
-        ),
-    ] = 100,
-) -> list[Row]:
-    """
-    Use lkr to search fully qualified columns which include connection, database, schema, table, column names, and data types
-    Returns a list of matching rows with their BM25 scores. If no database, schema, or table is provided, all will be searched. When specified together, database, schema and table are filtered together using an AND.
-    """
-
-    sql = """
-    SELECT 
-          connection, 
-          database, 
-          database_schema_name, 
-          database_table_name, 
-          database_column_name, 
-          data_type_database, 
-          data_type_looker, 
-          fts_main_looker_connection_search.match_bm25(
-            fully_qualified_name,
-            $search_term
-          ) AS score
-        FROM looker_connection_search
-        WHERE score IS NOT NULL
-    """
-    params = {
-        "search_term": search_term.lower(),
-        "limit": limit,
-    }
-    if database:
-        sql += " AND LOWER(database) = $database"
-        params["database"] = database.lower()
-    if schema_name:
-        sql += " AND LOWER(database_schema_name) = $schema"
-        params["schema"] = schema_name.lower()
-    if table:
-        sql += " AND LOWER(database_table_name) = $table"
-        params["table"] = table.lower()
-    sql += " ORDER BY score DESC LIMIT $limit"
-    logger.debug(f"Executing SQL: {sql}")
-    logger.debug(f"Params: {params}")
-    result = conn.execute(
-        sql,
-        params,
-    ).fetchall()
-    return [
-        Row(
-            connection=row[0],
-            database=row[1],
-            database_schema_name=row[2],
-            database_table_name=row[3],
-            database_column_name=row[4],
-            data_type_database=row[5],
-            data_type_looker=row[6],
-        )
-        for row in result
+    model_obj = sdk.lookml_model(model)
+    explore_names = [
+        nav_exp.name
+        for nav_exp in model_obj.explores or []
+        if nav_exp.name and not nav_exp.hidden
     ]
+    explores: dict[str, object] = {}
+    if explore_names:
+        with ThreadPoolExecutor(max_workers=min(10, len(explore_names))) as pool:
+            fetched = pool.map(
+                lambda name: (name, to_primitive(sdk.lookml_model_explore(model, name))),
+                explore_names,
+            )
+            explores = dict(fetched)
+    _EXPLORES_CACHE[cache_key] = explores
+    return explores
+
+
+def _infer_model(
+    payload: dict[str, object] | list[dict[str, object]],
+    explicit_model: str | None,
+) -> str | None:
+    if explicit_model:
+        return explicit_model
+    if isinstance(payload, list):
+        sqs: object = payload
+    else:
+        if isinstance(m := payload.get("model"), str) and m:
+            return m
+        if isinstance(b := payload.get("body"), dict) and isinstance(bm := b.get("model"), str) and bm:
+            return bm
+        sqs = payload.get("source_queries")
+    if isinstance(sqs, list):
+        for sq in sqs:
+            if not isinstance(sq, dict):
+                continue
+            q = sq.get("query") if isinstance(sq.get("query"), dict) else sq
+            if isinstance(q, dict):
+                b = q.get("body") if isinstance(q.get("body"), dict) else q
+                if isinstance(b, dict) and isinstance(bm := b.get("model"), str) and bm:
+                    return bm
+    return None
+
+
+@mcp.tool()
+def schema_context(
+    model: str,
+    prompt: str | None = None,
+    path: str | None = None,
+    explore_file: str | None = None,
+    top_explores: int = 3,
+    max_fields_per_view: int = 35,
+    kc_project: str | None = None,
+    kc_location: str = "global",
+    kc_scope: str | None = None,
+    kc_file: str | None = None,
+) -> dict[str, object]:
+    """Return a pruned LookML Explore catalog with Quick Start queries, KC metadata, merge keys, and semantic collisions."""
+    try:
+        if kc_file and kc_project:
+            return {"error": "Cannot specify both kc_file and kc_project"}
+        kc_entries: list[KcEntry] | None = None
+        if kc_file:
+            kc_entries = load_kc_entries(Path(kc_file))
+        elif kc_project:
+            kc_entries = search_kc_entries(
+                prompt or model,
+                kc_project,
+                location=kc_location,
+                scope=kc_scope,
+            )
+        explores_data = _resolve_explores(model, path=path, explore_file=explore_file)
+        return build_schema_context(
+            model,
+            explores_data,
+            prompt=prompt,
+            top_explores=top_explores,
+            max_fields_per_view=max_fields_per_view,
+            kc_entries=kc_entries,
+        )
+    except (Exception, typer.Exit) as e:  # noqa: BLE001
+        logger.error(f"schema_context failed: {e}")
+        return {"error": _format_error(e)}
+
+
+@mcp.tool()
+def schema_validate(
+    query: dict[str, object],
+    model: str | None = None,
+    explore: str | None = None,
+    explore_file: str | None = None,
+    path: str | None = None,
+) -> dict[str, object]:
+    """Validate a single WriteQuery or multi-Explore source_queries merge payload against LookML Explore metadata."""
+    try:
+        resolved_model = _infer_model(query, model)
+        if not resolved_model:
+            return {
+                "valid": False,
+                "errors": ["Must provide model (either argument or inside query payload)"],
+                "warnings": [],
+            }
+        payload = dict(query)
+        if explore and "source_queries" not in payload:
+            if isinstance(b := payload.get("body"), dict):
+                payload["body"] = {**b, "view": b.get("view") or explore}
+            elif not payload.get("view"):
+                payload["view"] = explore
+        explores_data = _resolve_explores(
+            resolved_model, path=path, explore_file=explore_file
+        )
+        return validate_merge_query(payload, resolved_model, explores_data).to_dict()
+    except (Exception, typer.Exit) as e:  # noqa: BLE001
+        logger.error(f"schema_validate failed: {e}")
+        return {"valid": False, "errors": [_format_error(e)], "warnings": []}
+
+
+@mcp.tool()
+def execute_looker_query(
+    spec: dict[str, object] | list[dict[str, object]],
+    model: str | None = None,
+    explore_file: str | None = None,
+    path: str | None = None,
+) -> dict[str, object]:
+    """Validate (when Explore metadata is available) and execute a Looker query or Merged Results spec."""
+    try:
+        resolved_model = _infer_model(spec, model)
+        explores_data: dict[str, object] | list[object] | None = None
+        if (explore_file or path) and resolved_model:
+            explores_data = _resolve_explores(
+                resolved_model, path=path, explore_file=explore_file
+            )
+        sdk = get_mcp_sdk()
+        rows = _execute_looker_query(
+            sdk,
+            spec,
+            model=resolved_model,
+            explores_data=explores_data,
+        )
+        return {"rows": rows, "row_count": len(rows)}
+    except (Exception, typer.Exit) as e:  # noqa: BLE001
+        logger.error(f"execute_looker_query failed: {e}")
+        return {"error": _format_error(e)}
 
 
 @group.command(name="run")
 def run(
     ctx: typer.Context,
-    debug: bool = typer.Option(False, help="Debug mode"),
+    transport: Annotated[
+        Literal["stdio", "streamable-http"],
+        typer.Option("--transport", help="MCP transport protocol (stdio or streamable-http)"),
+    ] = "stdio",
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Bind host for streamable-http transport"),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option("--port", help="Bind port for streamable-http transport"),
+    ] = 8000,
+    debug: Annotated[
+        bool,
+        typer.Option("--debug", help="Enable debug logging on stderr"),
+    ] = False,
 ) -> None:
-    from lkr.logger import LogLevel, set_log_level
-
+    """Start the Looker schema & query MCP server."""
     global ctx_lkr
-
     ctx_lkr = (
         ctx.obj.get("ctx_lkr")
-        if (ctx.obj and "ctx_lkr" in ctx.obj)
+        if (ctx and ctx.obj and "ctx_lkr" in ctx.obj)
         else LkrCtxObj(force_oauth=False)
     )
-    validate_current_instance_database_search_file(ctx, debug)
-    sdk = get_mcp_sdk(ctx_lkr)
-    if not sdk.auth.settings.base_url:
-        logger.error("No current instance found")
-        raise typer.Exit(1)
-
-    if debug:
-        set_log_level(LogLevel.DEBUG)
-    else:
-        set_log_level(LogLevel.ERROR)
-    sys.stdout = sys.stderr
-    mcp.run()
-
-
-def check_for_database_search_file(ctx: typer.Context) -> None:
-    if current_instance:
-        file_loc = get_database_search_file(current_instance)
-        populate_looker_connection_search_on_startup(ctx)
-        load_database_search_file(file_loc)
-    else:
-        # logger.error("No current instance found")
-        raise typer.Abort()
-
-
-def validate_current_instance_database_search_file(
-    ctx: typer.Context, debug: bool
-) -> None:
-    global current_instance
-    check = get_auth(ctx).get_current_instance()
-    if not check:
-        logger.error("No current instance found")
-    if not current_instance:
-        current_instance = check
-        thread = threading.Thread(
-            target=check_for_database_search_file, args=(ctx,), daemon=not debug
-        )
-        thread.start()
-    elif current_instance != check:
-        current_instance = check
-        thread = threading.Thread(
-            target=check_for_database_search_file, args=(ctx,), daemon=not debug
-        )
-        thread.daemon = bool(not debug)
-        thread.start()
-    else:
-        pass
+    set_log_level(LogLevel.DEBUG if debug else LogLevel.ERROR)
+    if transport == "streamable-http":
+        mcp.settings.host = host
+        mcp.settings.port = port
+        mcp.settings.stateless_http = True
+    mcp.run(transport=transport)
 
 
 if __name__ == "__main__":
-    current_instance = "d7"
-    ctx_lkr = LkrCtxObj(force_oauth=False)
-    mcp.run("sse")
+    mcp.settings.stateless_http = True
+    mcp.run(transport="streamable-http")

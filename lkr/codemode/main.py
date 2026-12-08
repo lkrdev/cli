@@ -8,6 +8,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import Annotated, Literal
 
 import pydantic_monty
 import typer
@@ -20,8 +21,9 @@ from lkr.codemode.examples import EXAMPLES
 from lkr.codemode.help import lookup_function, search_help, search_with_lookups
 from lkr.codemode.readme import get_readme
 from lkr.codemode.type import lookup_type, to_primitive
+from lkr.custom_types import LogLevel
 from lkr.extended_sdk_methods import ExtendedLooker40SDK
-from lkr.logger import logger
+from lkr.logger import logger, set_log_level
 
 __all__ = ["group"]
 
@@ -40,6 +42,7 @@ group = typer.Typer(
     ),
 )
 ctx_lkr: LkrCtxObj | None = None
+_is_mcp_server: bool = False
 class OSCapture:
     def __init__(self) -> None:
         self.output = ""
@@ -73,9 +76,18 @@ def capture_os_stdout() -> Iterator[OSCapture]:
             if os.path.exists(temp_path):
                 os.remove(temp_path)
 
-def get_mcp_sdk(ctx: LkrCtxObj) -> ExtendedLooker40SDK:
-    sdk = get_auth(ctx).get_current_sdk(prompt_refresh_invalid_token=True)
-    sdk.auth.settings.agent_tag += "-codemode"
+def get_mcp_sdk(
+    ctx: LkrCtxObj, *, prompt_refresh_invalid_token: bool | None = None
+) -> ExtendedLooker40SDK:
+    should_prompt = (
+        not _is_mcp_server
+        if prompt_refresh_invalid_token is None
+        else prompt_refresh_invalid_token
+    )
+    sdk = get_auth(ctx).get_current_sdk(prompt_refresh_invalid_token=should_prompt)
+    tag = sdk.auth.settings.agent_tag or ""
+    if not tag.endswith("-codemode"):
+        sdk.auth.settings.agent_tag = tag + "-codemode"
     return sdk
 
 
@@ -219,9 +231,9 @@ def run_python_code(
                     "result": result
                 }, indent=2, default=str)
             return output
-    except Exception as e:  # noqa: BLE001
+    except (Exception, typer.Exit) as e:  # noqa: BLE001
         logger.error(f"Error executing Monty: {e}")
-        if is_auth_expired(e):
+        if isinstance(e, typer.Exit) or is_auth_expired(e):
             return "Error: Your Looker OAuth session has expired. Please run 'lkr auth login' to re-authenticate."
         return f"Error: {e!s}"
 
@@ -396,16 +408,40 @@ def cli_type(
 @group.command(name="run")
 def run(
     ctx: typer.Context,
-    debug: bool = typer.Option(False, help="Debug mode"),
+    transport: Annotated[
+        Literal["stdio", "streamable-http"],
+        typer.Option("--transport", help="MCP transport protocol (stdio or streamable-http)"),
+    ] = "stdio",
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Bind host for streamable-http transport"),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option("--port", help="Bind port for streamable-http transport"),
+    ] = 8000,
+    debug: Annotated[
+        bool,
+        typer.Option("--debug", help="Enable debug logging on stderr"),
+    ] = False,
 ) -> None:
-    """Start the Code Mode MCP server over stdio."""
-    global ctx_lkr
+    """Start the Code Mode MCP server over stdio or streamable-http."""
+    global ctx_lkr, _is_mcp_server
+    _is_mcp_server = True
     ctx_lkr = (
         ctx.obj.get("ctx_lkr")
         if (ctx and ctx.obj and "ctx_lkr" in ctx.obj)
         else LkrCtxObj(force_oauth=False)
     )
-    mcp.run()
+    set_log_level(LogLevel.DEBUG if debug else LogLevel.ERROR)
+    if transport == "streamable-http":
+        mcp.settings.host = host
+        mcp.settings.port = port
+        mcp.settings.stateless_http = True
+    mcp.run(transport=transport)
+
 
 if __name__ == "__main__":
-    mcp.run("sse")
+    _is_mcp_server = True
+    mcp.settings.stateless_http = True
+    mcp.run(transport="streamable-http")
