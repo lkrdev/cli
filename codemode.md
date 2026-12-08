@@ -31,12 +31,16 @@ uvx lkr-dev-cli code-mode sandbox --file=./path/to/script.py --var project=my_pr
 ```
 
 ### 2. Starting the Server
-To immediately trigger the MCP stdio listener, use:
+Start the MCP server over `stdio` (default) or `streamable-http` (stateless HTTP mode for Cloud Run / remote ADK agents):
 ```bash
-uvx -q lkr-dev-cli[code-mode] code-mode run
+# Local stdio
+uvx -q "lkr-dev-cli[code-mode]" code-mode run
+
+# Remote Streamable HTTP
+uvx -q "lkr-dev-cli[code-mode]" code-mode run --transport streamable-http --host 0.0.0.0 --port 8000
 ```
 
-### 2. Client Configuration
+### 3. Client Configuration (IDE & Google ADK)
 To hook this server into Cursor or Claude Desktop natively over stdio, append the following onto your `mcpServers` configuration JSON. Make sure to pass your Looker instance credentials as environment variables (see standard API requirements in [README.md](./README.md#using-api-key)):
 
 ```json
@@ -55,7 +59,35 @@ To hook this server into Cursor or Claude Desktop natively over stdio, append th
 }
 ```
 
-### 3. Visual Inspector
+For Google ADK (`McpToolset`):
+
+```python
+from google.adk.tools.mcp_tool import (
+    McpToolset,
+    StdioConnectionParams,
+    StreamableHTTPConnectionParams,
+)
+from mcp import StdioServerParameters
+
+# Local stdio
+codemode_stdio = McpToolset(
+    connection_params=StdioConnectionParams(
+        server_params=StdioServerParameters(
+            command="uvx",
+            args=["-q", "lkr-dev-cli[code-mode]", "code-mode", "run"],
+        )
+    )
+)
+
+# Remote Streamable HTTP (e.g., Cloud Run)
+codemode_http = McpToolset(
+    connection_params=StreamableHTTPConnectionParams(
+        url="https://your-service.run.app/mcp"
+    )
+)
+```
+
+### 4. Visual Inspector
 To check things out on a web panel:
 ```bash
 npx @modelcontextprotocol/inspector uvx -q lkr-dev-cli[code-mode] code-mode run

@@ -165,21 +165,60 @@ Parse SQL queries, assemble LookML projects (including `extends` and `+` refinem
 For full usage, how `lookml-database-compare` complements Looker's CI/CD and `spectacles` SQL Validator, and the reference of `warnings` and `compile_errors`, see the [Parse docs](./parse.md).
 
 ## MCP
-Built into the `lkr` is an MCP server. Right now its tools are based on helping you work within an IDE. To use it a tool like [Cursor](https://www.cursor.com/), add this to your mcp.json
+`lkr mcp run` starts a lightweight MCP server exposing three typed Looker schema & query tools—`schema_context`, `schema_validate`, and `execute_looker_query`—over `stdio` (default) or `streamable-http`.
 
-```
+### IDE / stdio configuration
+```json
 {
   "mcpServers": {
     "lkr-mcp": {
       "command": "uvx",
-      "args": ["lkr-dev-cli[all]", "mcp", "run"]
-    },
-    "lkr-mcp-docker": {
-      "command": "docker",
-      "args": ["run", "--rm", "-it", "us-central1-docker.pkg.dev/lkr-dev-production/lkr-cli/cli:latest", "lkr", "mcp", "run"]
+      "args": ["lkr-dev-cli[mcp]", "mcp", "run"],
+      "env": {
+        "LOOKERSDK_BASE_URL": "https://your.looker.instance",
+        "LOOKERSDK_CLIENT_ID": "your-client-id",
+        "LOOKERSDK_CLIENT_SECRET": "your-client-secret"
+      }
     }
   }
 }
+```
+
+### Remote HTTP (`streamable-http`) & Google ADK `McpToolset`
+Start either `lkr mcp run` or `lkr code-mode run` over Streamable HTTP (stateless mode enabled for Cloud Run / horizontal scaling):
+
+```bash
+uvx "lkr-dev-cli[mcp]" mcp run --transport streamable-http --host 0.0.0.0 --port 8000
+# or Code Mode:
+uvx "lkr-dev-cli[code-mode]" code-mode run --transport streamable-http --host 0.0.0.0 --port 8000
+```
+
+Connect from Google ADK using `McpToolset`:
+
+```python
+from google.adk.tools.mcp_tool import (
+    McpToolset,
+    StdioConnectionParams,
+    StreamableHTTPConnectionParams,
+)
+from mcp import StdioServerParameters
+
+# Local stdio
+stdio_tools = McpToolset(
+    connection_params=StdioConnectionParams(
+        server_params=StdioServerParameters(
+            command="uvx",
+            args=["-q", "lkr-dev-cli[mcp]", "mcp", "run"],
+        )
+    )
+)
+
+# Remote Streamable HTTP (e.g., Cloud Run)
+http_tools = McpToolset(
+    connection_params=StreamableHTTPConnectionParams(
+        url="https://your-service.run.app/mcp"
+    )
+)
 ```
 
 ## Observability

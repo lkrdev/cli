@@ -59,7 +59,11 @@ def normalize_base_url(base_url: str) -> tuple[str, str]:
 
 
 def is_auth_expired(e: Exception) -> bool:
-    return "invalid_grant" in str(e) or "token expired" in str(e)
+    from lkr.exceptions import InvalidRefreshTokenError
+
+    return isinstance(e, InvalidRefreshTokenError) or (
+        "invalid_grant" in str(e) or "token expired" in str(e)
+    )
 
 
 ACCESS_TOKEN_LAG = timedelta(seconds=15)

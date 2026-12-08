@@ -930,9 +930,8 @@ def test_vgr_edge_cases(tmp_path: Path) -> None:
 
 
 def test_py_explore_validator_windows_fallback_and_parity(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import lkr.mcp.utils as mcp_utils
     import lkr.schema.validator as val_mod
     from lkr.schema.validator import _PyExploreValidator
 
@@ -1074,13 +1073,6 @@ def test_py_explore_validator_windows_fallback_and_parity(
         assert _dig(res.normalized_query, "body", "model") == "thelook"
     finally:
         val_mod._compile_validator.cache_clear()
-
-    # Verify Windows-safe MCP filename sanitization for Looker base URLs containing ':' and '/'
-    monkeypatch.setattr(mcp_utils, "db_loc", tmp_path)
-    p_search = mcp_utils.get_database_search_file("https://acme.cloud.looker.com:19999")
-    p_reg = mcp_utils.get_connection_registry_file("table", "https://acme.cloud.looker.com:19999")
-    assert ":" not in p_search.name and "/" not in p_search.name and p_search.exists()
-    assert ":" not in p_reg.name and "/" not in p_reg.name
 
 
 def test_dynamic_fields_sync_and_filter_coercion_parity() -> None:

@@ -27,7 +27,7 @@ $ lkr [OPTIONS] COMMAND [ARGS]...
 
 * `auth`: Authentication commands for LookML Repository
 * `schema`: Generate and validate strongly-typed...
-* `mcp`
+* `mcp`: Run the Looker schema &amp; query MCP server...
 * `observability`
 * `tools`
 * `code-mode`: Discover Looker SDK methods/types offline...
@@ -217,6 +217,8 @@ $ lkr schema context [OPTIONS]
 
 ## `lkr mcp`
 
+Run the Looker schema &amp; query MCP server (stdio or streamable-http)
+
 **Usage**:
 
 ```console
@@ -229,9 +231,11 @@ $ lkr mcp [OPTIONS] COMMAND [ARGS]...
 
 **Commands**:
 
-* `run`
+* `run`: Start the Looker schema &amp; query MCP server.
 
 ### `lkr mcp run`
+
+Start the Looker schema &amp; query MCP server.
 
 **Usage**:
 
@@ -241,7 +245,10 @@ $ lkr mcp run [OPTIONS]
 
 **Options**:
 
-* `--debug / --no-debug`: Debug mode  [default: no-debug]
+* `--transport <stdio|streamable-http>`: MCP transport protocol (stdio or streamable-http)  [default: stdio]
+* `--host <str>`: Bind host for streamable-http transport  [default: 127.0.0.1]
+* `--port <int>`: Bind port for streamable-http transport  [default: 8000]
+* `--debug`: Enable debug logging on stderr
 * `--help`: Show this message and exit.
 
 ## `lkr observability`
@@ -604,7 +611,7 @@ $ lkr code-mode [OPTIONS] COMMAND [ARGS]...
 * `help`: Search SDK methods or show detailed...
 * `search`: Search SDK methods and types and return...
 * `type`: Inspect fields and types of Looker SDK...
-* `run`: Start the Code Mode MCP server over stdio.
+* `run`: Start the Code Mode MCP server over stdio...
 
 ### `lkr code-mode sandbox`
 
@@ -701,7 +708,7 @@ $ lkr code-mode type [OPTIONS] {type_name}
 
 ### `lkr code-mode run`
 
-Start the Code Mode MCP server over stdio.
+Start the Code Mode MCP server over stdio or streamable-http.
 
 **Usage**:
 
@@ -711,7 +718,10 @@ $ lkr code-mode run [OPTIONS]
 
 **Options**:
 
-* `--debug / --no-debug`: Debug mode  [default: no-debug]
+* `--transport <stdio|streamable-http>`: MCP transport protocol (stdio or streamable-http)  [default: stdio]
+* `--host <str>`: Bind host for streamable-http transport  [default: 127.0.0.1]
+* `--port <int>`: Bind port for streamable-http transport  [default: 8000]
+* `--debug`: Enable debug logging on stderr
 * `--help`: Show this message and exit.
 
 ## `lkr parse`

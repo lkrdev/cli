@@ -11,6 +11,7 @@ from looker_sdk.rtl.auth_session import AuthSession
 from looker_sdk.rtl.transport import Transport
 from typer.testing import CliRunner
 
+from lkr.codemode.main import get_mcp_sdk as _REAL_GET_MCP_SDK
 from lkr.codemode.main import run_python_code
 from lkr.extended_sdk_methods import ExtendedLooker40SDK
 from lkr.main import app
@@ -441,5 +442,52 @@ def test_cli_code_mode_discovery_offline() -> None:
         assert res_type.exit_code == 0
         assert "Type: WriteQuery" in res_type.stdout
         assert "model: string" in res_type.stdout
+
+
+def test_codemode_mcp_run_streamable_http_and_headless_oauth_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import lkr.codemode.main as cm_mod
+    from lkr.exceptions import InvalidRefreshTokenError
+
+    with (
+        patch.object(cm_mod.mcp, "run") as mock_run,
+        patch("lkr.codemode.main.set_log_level") as mock_log,
+    ):
+        res = runner.invoke(
+            app,
+            [
+                "code-mode",
+                "run",
+                "--transport",
+                "streamable-http",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                "9002",
+                "--debug",
+            ],
+        )
+    assert res.exit_code == 0, res.output
+    mock_run.assert_called_once_with(transport="streamable-http")
+    assert cm_mod.mcp.settings.host == "0.0.0.0"
+    assert cm_mod.mcp.settings.port == 9002
+    assert cm_mod.mcp.settings.stateless_http is True
+    mock_log.assert_called_once()
+
+    # In MCP server mode, expired OAuth refresh token must fail fast without PKCE or typer.Exit
+    fake_auth = MagicMock()
+    fake_auth.get_current_sdk.side_effect = InvalidRefreshTokenError("prod")
+    pkce_mock = MagicMock()
+    monkeypatch.setattr(cm_mod, "_is_mcp_server", True)
+    monkeypatch.setattr(cm_mod, "get_mcp_sdk", _REAL_GET_MCP_SDK)
+    monkeypatch.setattr("lkr.codemode.main.get_auth", lambda _ctx: fake_auth)
+    monkeypatch.setattr("lkr.auth.oauth.OAuth2PKCE.initiate_login", pkce_mock)
+
+    out = run_python_code("return me()")
+    assert "expired" in out.lower()
+    fake_auth.get_current_sdk.assert_called_once_with(prompt_refresh_invalid_token=False)
+    pkce_mock.assert_not_called()
+
 
 
