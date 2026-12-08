@@ -85,7 +85,9 @@ def get_mcp_sdk(
         else prompt_refresh_invalid_token
     )
     sdk = get_auth(ctx).get_current_sdk(prompt_refresh_invalid_token=should_prompt)
-    sdk.auth.settings.agent_tag += "-codemode"
+    tag = sdk.auth.settings.agent_tag or ""
+    if not tag.endswith("-codemode"):
+        sdk.auth.settings.agent_tag = tag + "-codemode"
     return sdk
 
 

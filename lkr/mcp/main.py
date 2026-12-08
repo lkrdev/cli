@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated, Literal, cast
 
@@ -37,7 +38,9 @@ _EXPLORES_CACHE: dict[tuple[str, bool, str], dict[str, object]] = {}
 def get_mcp_sdk(ctx: LkrCtxObj | None = None) -> ExtendedLooker40SDK:
     active_ctx = ctx or ctx_lkr or LkrCtxObj(force_oauth=False)
     sdk = get_auth(active_ctx).get_current_sdk(prompt_refresh_invalid_token=False)
-    sdk.auth.settings.agent_tag += "-mcp"
+    tag = sdk.auth.settings.agent_tag or ""
+    if not tag.endswith("-mcp"):
+        sdk.auth.settings.agent_tag = tag + "-mcp"
     return sdk
 
 
@@ -81,12 +84,19 @@ def _resolve_explores(
         return _EXPLORES_CACHE[cache_key]
 
     model_obj = sdk.lookml_model(model)
+    explore_names = [
+        nav_exp.name
+        for nav_exp in model_obj.explores or []
+        if nav_exp.name and not nav_exp.hidden
+    ]
     explores: dict[str, object] = {}
-    for nav_exp in model_obj.explores or []:
-        if nav_exp.name and not nav_exp.hidden:
-            explores[nav_exp.name] = to_primitive(
-                sdk.lookml_model_explore(model, nav_exp.name)
+    if explore_names:
+        with ThreadPoolExecutor(max_workers=min(10, len(explore_names))) as pool:
+            fetched = pool.map(
+                lambda name: (name, to_primitive(sdk.lookml_model_explore(model, name))),
+                explore_names,
             )
+            explores = dict(fetched)
     _EXPLORES_CACHE[cache_key] = explores
     return explores
 
