@@ -2002,6 +2002,204 @@ def test_kc_search_entries_rerank_and_cli_kc_file(
     assert _dig(fqn_ctx, "explores", "orders_v2", "kc", "certified") is True
 
 
+def test_schema_eval_harness_cli_thresholds_and_runner_cmd(tmp_path: Path) -> None:
+    import sys
+
+    explores: list[dict[str, object]] = [
+        {
+            "name": "orders",
+            "view_name": "orders",
+            "label": "Orders",
+            "tags": ["certified"],
+            "fields": {
+                "dimensions": [
+                    {"name": "users.region", "type": "string", "label": "Region"},
+                    {"name": "orders.status", "type": "string", "label": "Status"},
+                ],
+                "measures": [
+                    {
+                        "name": "orders.net_revenue",
+                        "type": "sum",
+                        "label_short": "Net Revenue",
+                        "sql": "${TABLE}.amount - ${TABLE}.discount",
+                    }
+                ],
+            },
+        },
+        {
+            "name": "finance_ledger",
+            "view_name": "ledger",
+            "label": "Finance Ledger",
+            "tags": ["certified"],
+            "fields": {
+                "dimensions": [
+                    {"name": "ledger.account", "type": "string", "label": "Account"},
+                ],
+                "measures": [
+                    {
+                        "name": "ledger.net_revenue",
+                        "type": "sum",
+                        "label_short": "Net Revenue",
+                        "sql": "${TABLE}.gaap_amount",
+                    }
+                ],
+            },
+        },
+    ]
+    exp_file = tmp_path / "explores.json"
+    exp_file.write_text(json.dumps(explores), encoding="utf-8")
+
+    # 1. Passing + failing golden JSONL cases (with expected_explore shorthand + expect_disambiguation)
+    cases_path = tmp_path / "evals.jsonl"
+    cases_path.write_text(
+        "\n".join([
+            json.dumps({
+                "id": "orders_region_rev",
+                "prompt": "orders net revenue by region",
+                "model": "ecommerce",
+                "expected_explore": "orders",
+                "expected_fields": ["orders.net_revenue", "users.region"],
+                "expect_disambiguation": True,
+            }),
+            json.dumps({
+                "id": "ledger_account_pass",
+                "prompt": "finance ledger account",
+                "model": "ecommerce",
+                "expected_explores": ["finance_ledger"],
+                "expected_fields": ["ledger.account"],
+                "expect_disambiguation": False,
+            }),
+            json.dumps({
+                "id": "missing_field_fail",
+                "prompt": "orders status",
+                "model": "ecommerce",
+                "expected_explores": ["orders"],
+                "expected_fields": ["orders.status", "orders.does_not_exist"],
+                "expect_disambiguation": False,
+            }),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    # Report-only default (no thresholds) exits 0
+    res_report = runner.invoke(
+        app,
+        [
+            "schema",
+            "eval",
+            "--cases",
+            str(cases_path),
+            "--model",
+            "ecommerce",
+            "--explore-file",
+            str(exp_file),
+            "--format",
+            "json",
+        ],
+    )
+    assert res_report.exit_code == 0, res_report.output
+    data = json.loads(res_report.stdout)
+    assert data["total_cases"] == 3
+    assert data["metrics"]["explore_top1_accuracy"] == 1.0
+    assert data["metrics"]["explore_recall"] == 1.0
+    assert data["metrics"]["disambiguation_accuracy"] == 1.0
+    assert data["metrics"]["field_recall"] == pytest.approx((1.0 + 1.0 + 0.5) / 3, abs=1e-4)
+
+    # Above threshold passes; below --min-field-recall fails with exit code 1
+    res_pass = runner.invoke(
+        app,
+        [
+            "schema",
+            "eval",
+            "--cases",
+            str(cases_path),
+            "--model",
+            "ecommerce",
+            "--explore-file",
+            str(exp_file),
+            "--min-explore-recall",
+            "0.9",
+            "--min-field-recall",
+            "0.8",
+        ],
+    )
+    assert res_pass.exit_code == 0, res_pass.output
+    assert "explore_recall: 100.00%" in res_pass.stdout
+
+    res_fail = runner.invoke(
+        app,
+        [
+            "schema",
+            "eval",
+            "--cases",
+            str(cases_path),
+            "--model",
+            "ecommerce",
+            "--explore-file",
+            str(exp_file),
+            "--min-field-recall",
+            "0.95",
+        ],
+    )
+    assert res_fail.exit_code == 1
+
+    # 2. --runner-cmd smoke check: valid vs. invalid Looker query JSON
+    runner_cases = tmp_path / "runner_cases.json"
+    runner_cases.write_text(
+        json.dumps([
+            {
+                "id": "valid_q",
+                "prompt": "orders net revenue by region",
+                "expected_explores": ["orders"],
+                "expected_fields": ["orders.net_revenue", "users.region"],
+            },
+            {
+                "id": "invalid_q",
+                "prompt": "finance ledger account",
+                "expected_explores": ["finance_ledger"],
+                "expected_fields": ["ledger.account"],
+            },
+        ]),
+        encoding="utf-8",
+    )
+    runner_script = tmp_path / "mock_runner.py"
+    runner_script.write_text(
+        "import json, sys\n"
+        "payload = json.load(sys.stdin)\n"
+        "cid = payload['case']['id']\n"
+        "if cid == 'valid_q':\n"
+        "    print(json.dumps({'model': 'ecommerce', 'view': 'orders', 'fields': ['orders.net_revenue', 'users.region']}))\n"
+        "else:\n"
+        "    print(json.dumps({'model': 'ecommerce', 'view': 'finance_ledger', 'fields': ['ledger.bad_field']}))\n",
+        encoding="utf-8",
+    )
+    res_runner = runner.invoke(
+        app,
+        [
+            "schema",
+            "eval",
+            "--cases",
+            str(runner_cases),
+            "--model",
+            "ecommerce",
+            "--explore-file",
+            str(exp_file),
+            "--runner-cmd",
+            f'"{sys.executable}" "{runner_script}"',
+            "--format",
+            "json",
+        ],
+    )
+    assert res_runner.exit_code == 0, res_runner.output
+    r_data = json.loads(res_runner.stdout)
+    assert r_data["metrics"]["runner_valid_rate"] == 0.5
+    assert r_data["metrics"]["runner_exact_match_rate"] == 0.5
+    assert r_data["cases"][0]["runner"]["valid"] is True
+    assert r_data["cases"][0]["runner"]["exact_match"] is True
+    assert r_data["cases"][1]["runner"]["valid"] is False
+    assert r_data["cases"][1]["runner"]["errors"]
+
+
 
 
 

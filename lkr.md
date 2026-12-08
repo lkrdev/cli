@@ -149,6 +149,7 @@ $ lkr schema [OPTIONS] COMMAND [ARGS]...
 * `generate`: Generate a strongly-typed run_inline_query...
 * `validate`: Validate a query (--query or --query-file)...
 * `context`: Prune LookML Explores and fields into a...
+* `eval`: Evaluate offline NL-to-Explore/field...
 
 ### `lkr schema generate`
 
@@ -213,6 +214,33 @@ $ lkr schema context [OPTIONS]
 * `--kc-scope <str>`: Optional Dataplex searchEntries scope (e.g. projects/&lt;p&gt; or organizations/&lt;org&gt;)
 * `--gcp-token <str>`: Explicit GCP OAuth access token for Dataplex (defaults to env/gcloud ADC)
 * `--kc-file <path>`: Path to pre-fetched Knowledge Catalog entries JSON for deterministic offline reranking
+* `--help`: Show this message and exit.
+
+### `lkr schema eval`
+
+Evaluate offline NL-to-Explore/field retrieval quality against golden cases.
+
+**Usage**:
+
+```console
+$ lkr schema eval [OPTIONS]
+```
+
+**Options**:
+
+* `--cases <path>`: Path to golden NL eval cases (.jsonl or .json)  [required]
+* `-m, --model <str>`: Default LookML model name
+* `--path <path>`: Path to local LookML repository directory
+* `-f, --explore-file <path>`: Path to local lookml-to-api JSON file
+* `--kc-file <path>`: Path to pre-fetched Knowledge Catalog JSON file
+* `--top-explores <int>`: Number of top Explores returned per case  [default: 3]
+* `--max-fields-per-view <int>`: Maximum dimensions/measures per view per case  [default: 35]
+* `--runner-cmd <str>`: Optional external command receiving {case, context} JSON on stdin and returning Looker query JSON on stdout
+* `--min-explore-recall <float>`: Fail CI if Explore Recall@K falls below threshold
+* `--min-field-recall <float>`: Fail CI if Field Recall falls below threshold
+* `--min-top1-accuracy <float>`: Fail CI if Explore Top-1 Accuracy falls below threshold
+* `--min-disambiguation-accuracy <float>`: Fail CI if Disambiguation Accuracy falls below threshold
+* `--format <text|json>`: Output format: text or json  [default: text]
 * `--help`: Show this message and exit.
 
 ## `lkr mcp`
