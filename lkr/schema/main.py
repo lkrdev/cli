@@ -481,17 +481,17 @@ def eval_command(
         (str(c["model"]) for c in eval_cases if isinstance(c.get("model"), str) and c["model"]),
         None,
     )
-    if explore_file is not None:
-        explores_data = _load_explore_data(ctx, resolved_model or "", "", explore_file)
-    else:
-        from lkr.parse.lookml_to_api import parse_lookml_to_api
-
-        repo_dir = path if path is not None else Path(".")
-        explores_data = parse_lookml_to_api(
-            repo_dir, model=resolved_model, exclude_hidden=True
-        ).model_dump(exclude_none=True)
-
     try:
+        if explore_file is not None:
+            explores_data = _load_explore_data(ctx, resolved_model or "", "", explore_file)
+        else:
+            from lkr.parse.lookml_to_api import parse_lookml_to_api
+
+            repo_dir = path if path is not None else Path(".")
+            explores_data = parse_lookml_to_api(
+                repo_dir, model=resolved_model, exclude_hidden=True
+            ).model_dump(exclude_none=True)
+
         report = run_schema_eval(
             eval_cases,
             explores_data,

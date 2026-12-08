@@ -33,7 +33,10 @@ def load_eval_cases(path: Path) -> list[dict[str, object]]:
         stripped = line.strip()
         if not stripped:
             continue
-        obj = json.loads(stripped)
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Line {lineno} in {path} is not valid JSON: {e}") from e
         if not isinstance(obj, dict):
             raise TypeError(f"Line {lineno} in {path} is not a JSON object")
         cases.append(obj)
@@ -106,7 +109,7 @@ def _run_external_runner(
             argv,
             input=json.dumps({"case": case, "context": context}),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=False,
             timeout=60,
         )
