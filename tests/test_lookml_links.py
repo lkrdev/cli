@@ -472,6 +472,33 @@ def test_n_hop_expansion_cycles_and_date_filter_links() -> None:
         for e in res.links
     )
 
+    # Refined view (list[LookmlView]) keeps its physical sql_table_name to match another view over the same table
+    refined_lkml = """
+    view: orders_v1 {
+      sql_table_name: prod.orders ;;
+      measure: total_amt { type: sum sql: ${TABLE}.amount ;; }
+    }
+    view: +orders_v1 {
+      measure: total_amt { tags: ["concept:Finance"] }
+    }
+    view: orders_v2 {
+      sql_table_name: prod.orders ;;
+      measure: total_amt { type: sum sql: ${TABLE}.amount ;; }
+    }
+    explore: orders_v1 {}
+    explore: orders_v2 {}
+    """
+    ref_res = parse_lookml_to_links(lookml=refined_lkml)
+    assert any(
+        e.link_type == "equivalent_measure"
+        and {e.source, e.target}
+        == {
+            "inline::orders_v1::orders_v1.total_amt",
+            "inline::orders_v2::orders_v2.total_amt",
+        }
+        for e in ref_res.links
+    )
+
 
 def test_cli_flags_link_filters_and_api_json_pipe(tmp_path: Path) -> None:
     proj_dir = _write_ecomm_project(tmp_path)

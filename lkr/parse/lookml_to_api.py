@@ -1057,8 +1057,9 @@ def _expand_view_for_explore(
             base_short = fobj.label or _titleize(fname.split(".", 1)[-1])
             if eff_mtype == "yesno":
                 base_short = f"{base_short} (Yes / No)"
-            pop_params: dict[str, object] | None = (
-                {
+            pop_params: dict[str, object] | None = None
+            if raw_mtype == "period_over_period":
+                pop_params = {
                     k: v
                     for k, v in {
                         "based_on": _qualify_field_ref(fobj.based_on, view_alias) if fobj.based_on else None,
@@ -1068,11 +1069,7 @@ def _expand_view_for_explore(
                         "value_to_date": fobj.value_to_date,
                     }.items()
                     if v is not None
-                }
-                or None
-                if raw_mtype == "period_over_period"
-                else None
-            )
+                } or None
 
             meas.append(
                 _mk(

@@ -335,10 +335,14 @@ def _build_explore_table_keys(
         exp.view_name: exp.sql_table_name,
         **{j.name: j.sql_table_name for j in exp.joins},
     }
+    def _view_table_key(raw: LookmlView | list[LookmlView] | None) -> str | None:
+        views = raw if isinstance(raw, list) else ([raw] if isinstance(raw, LookmlView) else [])
+        return next((k for vw in reversed(views) if (k := _simple_table_key(vw.sql_table_name))), None)
+
     return {
         alias: (
             _simple_table_key(explicit_tbl.get(alias))
-            or (_simple_table_key(v.sql_table_name) if isinstance(v := model_views.get(orig), LookmlView) else None)
+            or _view_table_key(model_views.get(orig))
             or orig.lower()
         )
         for alias, orig in orig_by_alias.items()
