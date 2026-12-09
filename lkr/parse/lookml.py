@@ -280,6 +280,8 @@ class LookmlDimensionGroup(LookmlFieldProperties):
 
 
 class LookmlMeasure(LookmlFieldProperties):
+    based_on: str | None = None
+    based_on_time: str | None = None
     drill_fields: list[str | None] | None = None
     filters: (
         LookmlFilter
@@ -287,11 +289,14 @@ class LookmlMeasure(LookmlFieldProperties):
         | dict[str, object]
         | None
     ) = None
+    kind: str | None = None
     link: LookmlLink | list[LookmlLink] | None = None
     percentile: str | int | float | None = None
+    period: str | None = None
     sql: str | None = None
     type: str | None = None
     value_format: str | None = None
+    value_to_date: bool | None = None
 
     def apply_defaults(self) -> Self:
         if self.type is None:
@@ -302,7 +307,7 @@ class LookmlMeasure(LookmlFieldProperties):
             self.sql is None
             and self.case is None
             and self.name_
-            and self.type not in ("count", "list")
+            and self.type not in ("count", "list", "period_over_period")
         ):
             self.sql = _default_table_sql(self.name_)
             self._sql_defaulted = True

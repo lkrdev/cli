@@ -12,6 +12,14 @@ from lkr.parse.curation import (
     build_api_result_from_lookml,
     extract_curation_metadata,
 )
+from lkr.parse.links import (
+    DEFAULT_DATA_DICTIONARY_ID,
+    DEFAULT_TAG_PREFIXES,
+    DEFAULT_TIME_TAG_PREFIX,
+    LookmlLinksResult,
+    build_lookml_links,
+)
+from lkr.parse.links_html import render_links_html
 from lkr.parse.lookml import LookmlProject, parse_lookml
 from lkr.parse.lookml_database_compare import (
     format_compare_result,
@@ -54,6 +62,7 @@ __all__ = [
     "lookml_database_compare_command",
     "lookml_group",
     "lookml_to_api_command",
+    "lookml_to_links_command",
     "snapshot_command",
     "sql_command",
     "sql_group_command",
@@ -866,6 +875,166 @@ def lookml_to_api_command(
             for msg in new_msgs:
                 logger.error(msg)
             raise typer.Exit(1)
+    return result
+
+
+@group.command(name="lookml-to-links")
+def lookml_to_links_command(
+    path: Annotated[
+        Path | None,
+        typer.Option("--path", "-p", help="Path to a LookML directory"),
+    ] = None,
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", "-f", help="Path to a LookML file"),
+    ] = None,
+    lookml: Annotated[
+        str | None,
+        typer.Option("--lookml", "-l", help="Inline LookML string"),
+    ] = None,
+    api_json: Annotated[
+        str | None,
+        typer.Option(
+            "--api-json",
+            help="Path to JSON output from 'lkr parse lookml-to-api' (or '-' for stdin)",
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option("--model", "-m", help="Optional LookML model name filter"),
+    ] = None,
+    explore: Annotated[
+        str | None,
+        typer.Option("--explore", "-e", help="Optional LookML explore name filter"),
+    ] = None,
+    tag_prefix: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--tag-prefix",
+            help="Tag prefix for N-layer concepts/glossaries (repeatable; default: concept:, glossary:)",
+        ),
+    ] = None,
+    time_tag_prefix: Annotated[
+        str,
+        typer.Option(
+            "--time-tag-prefix",
+            help="Tag prefix on measures linking to a date/time field (default: time:)",
+        ),
+    ] = DEFAULT_TIME_TAG_PREFIX,
+    no_direct_links: Annotated[
+        bool,
+        typer.Option(
+            "--no-direct-links",
+            help="Omit direct field-to-field links (filtered_measure, similar_measure, equivalent_measure, concept_peer, dimension_group)",
+        ),
+    ] = False,
+    include_link_type: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--include-link-type",
+            help="Include only specified link_type(s) (repeatable)",
+        ),
+    ] = None,
+    exclude_link_type: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--exclude-link-type",
+            help="Exclude specified link_type(s) (repeatable)",
+        ),
+    ] = None,
+    include_data_dictionary: Annotated[
+        bool,
+        typer.Option(
+            "--include-data-dictionary",
+            help="Include relative Looker Data Dictionary URLs on explores and fields",
+        ),
+    ] = False,
+    data_dictionary_id: Annotated[
+        str,
+        typer.Option(
+            "--data-dictionary-id",
+            help="Looker Data Dictionary extension ID (default: marketplace_extension_data_dictionary::data-dictionary)",
+        ),
+    ] = DEFAULT_DATA_DICTIONARY_ID,
+    project_name: Annotated[
+        str | None,
+        typer.Option(
+            "--project-name",
+            help="Optional LookML project name override for /projects/<name>/files/... links",
+        ),
+    ] = None,
+    exclude_hidden: Annotated[
+        bool,
+        typer.Option(
+            "--exclude-hidden",
+            help="Exclude hidden explores and hidden fields from output",
+        ),
+    ] = False,
+    format: Annotated[
+        Literal["json", "html"],
+        typer.Option(
+            "--format",
+            help="Output format: json (default) or self-contained zero-dependency html concept map",
+        ),
+    ] = "json",
+    manifest: ManifestOpt = None,
+    constant: ConstantOpt = None,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Optional output file path (.json or .html)"),
+    ] = None,
+) -> LookmlLinksResult:
+    """Build Knowledge-Catalog-ready entities and direct links from LookML explores via lookml-to-api."""
+    prefixes = tuple(tag_prefix) if tag_prefix else DEFAULT_TAG_PREFIXES
+    try:
+        if api_json is not None:
+            if any(x is not None for x in (path, file, lookml)):
+                logger.error("Specify either --api-json or one of --path, --file, --lookml")
+                raise typer.Exit(1)
+            if api_json != "-" and not Path(api_json).exists():
+                logger.error(f"API JSON file not found: {api_json}")
+                raise typer.Exit(1)
+            try:
+                api_input: LookmlToApiResult | dict[str, object] = json.loads(
+                    sys.stdin.read() if api_json == "-" else Path(api_json).read_text(encoding="utf-8")
+                )
+            except json.JSONDecodeError as e:
+                logger.error(f"Failed to parse API JSON: {e}")
+                raise typer.Exit(1) from None
+            proj: LookmlProject | None = None
+        else:
+            _validate_lookml_args(path, file, lookml, manifest=manifest)
+            proj = parse_lookml(
+                path=path,
+                file=file,
+                lookml=lookml,
+                manifest=manifest,
+                constants=_parse_constant_overrides(constant, manifest),
+            ).apply_defaults()
+            api_input = parse_lookml_to_api(
+                project=proj, model=model, explore=explore, exclude_hidden=exclude_hidden
+            )
+        result = build_lookml_links(
+            api_input,
+            project=proj,
+            tag_prefixes=prefixes,
+            time_tag_prefix=time_tag_prefix,
+            no_direct_links=no_direct_links,
+            include_link_types=include_link_type,
+            exclude_link_types=exclude_link_type,
+            include_data_dictionary=include_data_dictionary,
+            data_dictionary_id=data_dictionary_id,
+            project_name=project_name,
+        )
+    except ValueError as e:
+        logger.error(str(e))
+        raise typer.Exit(1) from None
+    payload_text = (
+        render_links_html(result)
+        if format == "html"
+        else result.model_dump_json(indent=2)
+    )
+    _write_or_echo(payload_text, output)
     return result
 
 

@@ -10,6 +10,7 @@
 | `lkr parse lookml` | Parse a LookML project directory (`--path`), file (`--file`), or inline string (`--lookml`) with model assembly, extensions/refinements, and source file/line positions. |
 | `lkr parse sql-lookml-compare` | Map SQL queries (`--sql` / `--sql-file`) to LookML views, dimensions, measures, and explores (`--path` / `--lookml-file` / `--lookml`) with exact source file and line numbers. |
 | `lkr parse lookml-to-api` | Generate offline Looker SDK `all_lookml_models` and `lookml_model_explore` responses directly from local LookML files (pass `--exclude-hidden` to skip hidden explores and hidden fields). |
+| `lkr parse lookml-to-links` | Build Knowledge-Catalog-ready entities (N-layer tag concepts/glossaries, explores, explore queries, fields) and direct links (filtered/similar/equivalent measures, concept links, `dimension_group`, `date_measure`, relative `/explore/*`, LookML `?line=N&tab=file`, and optional Looker Data Dictionary URLs). |
 | `lkr parse lookml-database-compare` | Compile physical database tables and columns referenced across LookML explores and bidirectionally validate them against the database schema. |
 
 ---
@@ -63,3 +64,63 @@ Per-explore compilation errors (`{"model": str, "explore": str, "error": str}`) 
 | :--- | :--- |
 | **Looker SDK inline query compilation** (`_extract_explore_via_sdk_sql`) | Recorded when `sdk.run_inline_query(result_format="sql", body=WriteQuery(model=..., view=..., fields=["ALL_FIELDS*"]))` raises an API error (for example, an explore with broken LookML references or an undeployed local explore) or when SQLGlot cannot parse the returned SQL string. After recording the error in `compile_errors`, the tool automatically falls back to static LookML AST compilation for that explore. |
 | **Static LookML AST compilation** (`_extract_explore_via_ast`) | Recorded if resolving an explore's `extends` / refinement chain, base view (`from` / `view_name`), or `sql_table_name` raises an unexpected error during static analysis. The failing explore is skipped and compilation continues for all other explores. |
+
+---
+
+## Concept, Glossary, and Measure/Dimension Linking (`lkr parse lookml-to-links`)
+
+`lkr parse lookml-to-links` reuses `lkr parse lookml-to-api` (or consumes its output via `--api-json -`) to build a Knowledge-Catalog-ready `{entities, links}` graph of N-layer tag concepts/glossaries, Looker Explores, Explore `query:` blocks (`turtle_looks`), and explore-scoped fields—emitting relative Looker URLs only (no database entities or DB links).
+
+### Tag Conventions
+
+- **N-layer concepts & glossaries** (`--tag-prefix`, repeatable; defaults: `concept:`, `glossary:`): split on `:` after the prefix preserving exact user-friendly labels (no normalization). For example, `tags: ["concept:Finance:Gross Margin:Net"]` emits three linked concept entities (`Finance` → `Finance:Gross Margin` → `Finance:Gross Margin:Net`) with `parent_of` links and per-explore projections (`fields`, `aliased_fields`, `hidden_fields`, `missing_fields`, runnable `/explore/...` mini-explore URL, and matching `explore_query_ids`).
+- **Date-to-measure time binding** (`--time-tag-prefix`, default `time:`): explicit `tags: ["time:created"]` or `tags: ["time:returned_date"]` on measures disambiguates multi-date views (resolving in priority order: `time:` tag → `period_over_period` `based_on_time` → measure date `filters:` → unambiguous single time `dimension_group`/dimension on the measure's resolved view).
+
+### Link Types
+
+| `link_type` | Direct? | Meaning |
+| :--- | :---: | :--- |
+| `parent_of` | No | N-layer concept hierarchy (`Finance` → `Finance:Gross Margin`) |
+| `concept_link` | No | Field → leaf concept entity |
+| `concept_peer` | Yes | Fields sharing ≥ 1 concept (single edge per pair with `shared_concepts` and deepest `depth`) |
+| `filtered_measure` | Yes | Measures resolving to the same target and aggregation type with different `filters:` (e.g. `count` ↔ `returned_count`) |
+| `similar_measure` | Yes | Measures resolving to the same target with different aggregation types (including across bare joins) or `period_over_period` `based_on` |
+| `equivalent_measure` | Yes | Identical measures across explores (including `from:` aliases and symmetric `one_to_many` promotions) |
+| `dimension_group` | Yes | Uncollapsed timeframes belonging to the same `dimension_group` (primary-timeframe star + cross-explore primary links) |
+| `date_measure` | No | Measure → bound date/time field |
+| `in_explore` | No | Field or `explore_query` → Looker Explore |
+| `used_in_query` | No | Field → LookML `explore` `query:` block |
+
+### Relative Looker URLs & Refinement Chains
+
+- **Explore & Explore Query URLs**: `/explore/{model}/{explore}` and `/explore/{model}/{explore}?fields=...&pivots=...&f[view.field]=...&sorts=...&limit=...` (omitting `vis=`).
+- **LookML IDE Source Links**: `/projects/{project}/files/{file_path}?line={line}&tab=file` (winning/latest refinement in `lookml_link`, plus ordered `extends` / `base` / `refinement` chain in `source_links`).
+- **Optional Looker Data Dictionary URLs** (`--include-data-dictionary`, customizable via `--data-dictionary-id`, default `marketplace_extension_data_dictionary::data-dictionary`): `/extensions/{ext_id}/models/{model}/explores/{explore}` and `.../field/{field}/pane/0`.
+
+### Usage Examples
+
+```bash
+# Build Knowledge-Catalog-ready JSON from a local LookML directory
+uvx lkr-dev-cli parse lookml-to-links --path ./lookml --include-data-dictionary -o links.json
+
+# Pipe from lkr parse lookml-to-api (or live Looker API JSON)
+uvx lkr-dev-cli parse lookml-to-api --path ./lookml \
+  | uvx lkr-dev-cli parse lookml-to-links --api-json - --no-direct-links
+
+# Filter to specific link types and custom tag prefixes
+uvx lkr-dev-cli parse lookml-to-links \
+  --path ./lookml \
+  --tag-prefix concept: --tag-prefix domain: \
+  --include-link-type filtered_measure --include-link-type similar_measure --include-link-type date_measure
+
+# Render a zero-dependency, scrollable interactive HTML concept map (L1 expanded; click sub-concepts to expand)
+uvx lkr-dev-cli parse lookml-to-links \
+  --path ./lookml \
+  --include-data-dictionary \
+  --format html \
+  --output concept_map.html
+```
+
+### Interactive HTML Concept Map Preview (`--format html`)
+
+![LookML Concept & Link Map](assets/lookml_concept_map.png)
