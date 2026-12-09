@@ -372,6 +372,7 @@ def _build_field(
     suggestions: list[str] | None = None,
     sql_case: list[ApiLookmlModelExploreFieldSqlCase] | None = None,
     filters: list[ApiLookmlModelExploreFieldMeasureFilters] | None = None,
+    period_over_period_params: dict[str, object] | None = None,
     default_filter_value: str | None = None,
     has_allowed_values: bool = False,
     label_from_parameter: str | None = None,
@@ -550,6 +551,7 @@ def _build_field(
         can_time_filter=can_time_filter,
         time_interval=time_interval,
         lookml_link=_lookml_link(project_name, source_file, source_line),
+        period_over_period_params=period_over_period_params,
         source_file=source_file or None,
         source_file_path=src_path,
         sql=sql.lstrip(" ") if isinstance(sql, str) else None,
@@ -684,6 +686,7 @@ def _expand_view_for_explore(
             suggestions: list[str] | None = None,
             sql_case: list[ApiLookmlModelExploreFieldSqlCase] | None = None,
             filters: list[ApiLookmlModelExploreFieldMeasureFilters] | None = None,
+            period_over_period_params: dict[str, object] | None = None,
             default_filter_value: str | None = None,
             has_allowed_values: bool = False,
             can_filter_override: bool | None = None,
@@ -723,6 +726,7 @@ def _expand_view_for_explore(
                 suggestions=suggestions,
                 sql_case=sql_case,
                 filters=filters,
+                period_over_period_params=period_over_period_params,
                 default_filter_value=default_filter_value,
                 has_allowed_values=has_allowed_values,
                 label_from_parameter=_fobj.label_from_parameter,
@@ -1053,6 +1057,20 @@ def _expand_view_for_explore(
             base_short = fobj.label or _titleize(fname.split(".", 1)[-1])
             if eff_mtype == "yesno":
                 base_short = f"{base_short} (Yes / No)"
+            pop_params: dict[str, object] | None = None
+            if raw_mtype == "period_over_period":
+                pop_params = {
+                    k: v
+                    for k, v in {
+                        "based_on": _qualify_field_ref(fobj.based_on, view_alias) if fobj.based_on else None,
+                        "based_on_time": _qualify_field_ref(fobj.based_on_time, view_alias) if fobj.based_on_time else None,
+                        "period": fobj.period,
+                        "kind": fobj.kind,
+                        "value_to_date": fobj.value_to_date,
+                    }.items()
+                    if v is not None
+                } or None
+
             meas.append(
                 _mk(
                     category="measure",
@@ -1069,6 +1087,7 @@ def _expand_view_for_explore(
                     suggestions=m_sug,
                     sql_case=m_cases,
                     filters=_extract_measure_filters(fobj.filters, view_alias),
+                    period_over_period_params=pop_params,
                     can_filter_override=fobj.can_filter,
                 )
             )

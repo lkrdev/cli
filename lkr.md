@@ -772,6 +772,7 @@ $ lkr parse [OPTIONS] COMMAND [ARGS]...
 * `sql-group`: Parse and group SQL queries by structural...
 * `sql-lookml-compare`: Compare and map SQL queries (--sql /...
 * `lookml-to-api`: Generate Looker API all_lookml_models and...
+* `lookml-to-links`: Build Knowledge-Catalog-ready entities and...
 * `curation-meta`: Extract LookML field curation candidates...
 * `lookml-database-compare`: Compile explore SQL and validate tables...
 * `lookml`: Parse LookML from --path, --file, or...
@@ -873,6 +874,39 @@ $ lkr parse lookml-to-api [OPTIONS]
 * `--manifest <path>`: Optional path to a manifest.lkml file for constant resolution
 * `-C, --constant <str>`: Constant override in KEY=VALUE format (repeatable)
 * `-o, --output <path>`: Optional output .json file path
+* `--help`: Show this message and exit.
+
+### `lkr parse lookml-to-links`
+
+Build Knowledge-Catalog-ready entities and direct links from LookML explores via lookml-to-api.
+
+**Usage**:
+
+```console
+$ lkr parse lookml-to-links [OPTIONS]
+```
+
+**Options**:
+
+* `-p, --path <path>`: Path to a LookML directory
+* `-f, --file <path>`: Path to a LookML file
+* `-l, --lookml <str>`: Inline LookML string
+* `--api-json <str>`: Path to JSON output from &#x27;lkr parse lookml-to-api&#x27; (or &#x27;-&#x27; for stdin)
+* `-m, --model <str>`: Optional LookML model name filter
+* `-e, --explore <str>`: Optional LookML explore name filter
+* `--tag-prefix <str>`: Tag prefix for N-layer concepts/glossaries (repeatable; default: concept:, glossary:)
+* `--time-tag-prefix <str>`: Tag prefix on measures linking to a date/time field (default: time:)  [default: time:]
+* `--no-direct-links`: Omit direct field-to-field links (filtered_measure, similar_measure, equivalent_measure, concept_peer, dimension_group)
+* `--include-link-type <str>`: Include only specified link_type(s) (repeatable)
+* `--exclude-link-type <str>`: Exclude specified link_type(s) (repeatable)
+* `--include-data-dictionary`: Include relative Looker Data Dictionary URLs on explores and fields
+* `--data-dictionary-id <str>`: Looker Data Dictionary extension ID (default: marketplace_extension_data_dictionary::data-dictionary)  [default: marketplace_extension_data_dictionary::data-dictionary]
+* `--project-name <str>`: Optional LookML project name override for /projects/&lt;name&gt;/files/... links
+* `--exclude-hidden`: Exclude hidden explores and hidden fields from output
+* `--format <json|html>`: Output format: json (default) or self-contained zero-dependency html concept map  [default: json]
+* `--manifest <path>`: Optional path to a manifest.lkml file for constant resolution
+* `-C, --constant <str>`: Constant override in KEY=VALUE format (repeatable)
+* `-o, --output <path>`: Optional output file path (.json or .html)
 * `--help`: Show this message and exit.
 
 ### `lkr parse curation-meta`
