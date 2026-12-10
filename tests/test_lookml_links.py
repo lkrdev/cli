@@ -648,7 +648,9 @@ def test_cli_format_html_zero_dependency_output(tmp_path: Path) -> None:
     assert '<script nonce="csp-nonce-123">' in embedded
     assert 'class="brand"' not in embedded
 
-    # Reject non-http(s) base_url schemes
+    # Reject non-http(s) base_url schemes; allow uppercase HTTP(S) schemes
     unsafe = render_links_html(parsed, base_url="javascript:alert(1)")
     assert "<base " not in unsafe
+    upper_scheme = render_links_html(parsed, base_url="HTTPS://demo.looker.com")
+    assert '<base href="HTTPS://demo.looker.com/" target="_blank" />' in upper_scheme
 

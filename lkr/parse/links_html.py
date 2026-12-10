@@ -1051,7 +1051,7 @@ def render_links_html(
     cleaned_base = base_url.strip().rstrip("/") if base_url else ""
     base_tag = (
         f'\n<base href="{_html_escape(cleaned_base + "/", quote=True)}" target="_blank" />'
-        if cleaned_base.startswith(("http://", "https://"))
+        if cleaned_base.lower().startswith(("http://", "https://"))
         else ""
     )
     brand_html = '\n    <span class="brand"><span class="brand-dot"></span>LookML Concept Map</span>' if show_brand else ""
