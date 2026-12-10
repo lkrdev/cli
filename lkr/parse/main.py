@@ -911,7 +911,7 @@ def lookml_to_links_command(
         list[str] | None,
         typer.Option(
             "--tag-prefix",
-            help="Tag prefix for N-layer concepts/glossaries (repeatable; default: concept:, glossary:)",
+            help="Tag prefix for N-layer groupings/glossaries (repeatable; default: grouping:, glossary:, concept:)",
         ),
     ] = None,
     time_tag_prefix: Annotated[
@@ -925,7 +925,7 @@ def lookml_to_links_command(
         bool,
         typer.Option(
             "--no-direct-links",
-            help="Omit direct field-to-field links (filtered_measure, similar_measure, equivalent_measure, concept_peer, dimension_group)",
+            help="Omit direct field-to-field links (filtered_measure, similar_measure, equivalent_measure, grouping_peer, dimension_group, sql_depends_on)",
         ),
     ] = False,
     include_link_type: Annotated[
@@ -974,7 +974,7 @@ def lookml_to_links_command(
         Literal["json", "html"],
         typer.Option(
             "--format",
-            help="Output format: json (default) or self-contained zero-dependency html concept map",
+            help="Output format: json (default) or self-contained zero-dependency html grouping map",
         ),
     ] = "json",
     manifest: ManifestOpt = None,

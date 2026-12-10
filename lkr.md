@@ -894,16 +894,16 @@ $ lkr parse lookml-to-links [OPTIONS]
 * `--api-json <str>`: Path to JSON output from &#x27;lkr parse lookml-to-api&#x27; (or &#x27;-&#x27; for stdin)
 * `-m, --model <str>`: Optional LookML model name filter
 * `-e, --explore <str>`: Optional LookML explore name filter
-* `--tag-prefix <str>`: Tag prefix for N-layer concepts/glossaries (repeatable; default: concept:, glossary:)
+* `--tag-prefix <str>`: Tag prefix for N-layer groupings/glossaries (repeatable; default: grouping:, glossary:, concept:)
 * `--time-tag-prefix <str>`: Tag prefix on measures linking to a date/time field (default: time:)  [default: time:]
-* `--no-direct-links`: Omit direct field-to-field links (filtered_measure, similar_measure, equivalent_measure, concept_peer, dimension_group)
+* `--no-direct-links`: Omit direct field-to-field links (filtered_measure, similar_measure, equivalent_measure, grouping_peer, dimension_group, sql_depends_on)
 * `--include-link-type <str>`: Include only specified link_type(s) (repeatable)
 * `--exclude-link-type <str>`: Exclude specified link_type(s) (repeatable)
 * `--include-data-dictionary`: Include relative Looker Data Dictionary URLs on explores and fields
 * `--data-dictionary-id <str>`: Looker Data Dictionary extension ID (default: marketplace_extension_data_dictionary::data-dictionary)  [default: marketplace_extension_data_dictionary::data-dictionary]
 * `--project-name <str>`: Optional LookML project name override for /projects/&lt;name&gt;/files/... links
 * `--exclude-hidden`: Exclude hidden explores and hidden fields from output
-* `--format <json|html>`: Output format: json (default) or self-contained zero-dependency html concept map  [default: json]
+* `--format <json|html>`: Output format: json (default) or self-contained zero-dependency html grouping map  [default: json]
 * `--manifest <path>`: Optional path to a manifest.lkml file for constant resolution
 * `-C, --constant <str>`: Constant override in KEY=VALUE format (repeatable)
 * `-o, --output <path>`: Optional output file path (.json or .html)

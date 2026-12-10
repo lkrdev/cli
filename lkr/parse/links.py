@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, quote, quote_plus, unquote, urlsplit
 
 from pydantic import BaseModel, Field
 
-from lkr.parse.curation import _parse_sql_table_name
+from lkr.parse.curation import _parse_sql_table_name, _qualified_refs
 from lkr.parse.dag import _build_chain, _collect_declarations, _qualify_field_ref
 from lkr.parse.lookml import LookmlExplore, LookmlProject, LookmlView, parse_lookml
 from lkr.parse.lookml_to_api import _resolve_project_name, parse_lookml_to_api
@@ -20,7 +20,7 @@ from lkr.parse.types import (
     LookmlToApiResult,
 )
 
-DEFAULT_TAG_PREFIXES: tuple[str, ...] = ("concept:", "glossary:")
+DEFAULT_TAG_PREFIXES: tuple[str, ...] = ("grouping:", "glossary:", "concept:")
 DEFAULT_TIME_TAG_PREFIX: str = "time:"
 DEFAULT_DATA_DICTIONARY_ID: str = (
     "marketplace_extension_data_dictionary::data-dictionary"
@@ -28,13 +28,14 @@ DEFAULT_DATA_DICTIONARY_ID: str = (
 
 ALL_LINK_TYPES: tuple[str, ...] = (
     "parent_of",
-    "concept_link",
-    "concept_peer",
+    "grouping_link",
+    "grouping_peer",
     "filtered_measure",
     "similar_measure",
     "equivalent_measure",
     "dimension_group",
     "date_measure",
+    "sql_depends_on",
     "in_explore",
     "used_in_query",
 )
@@ -43,8 +44,9 @@ DIRECT_LINK_TYPES: frozenset[str] = frozenset(
         "filtered_measure",
         "similar_measure",
         "equivalent_measure",
-        "concept_peer",
+        "grouping_peer",
         "dimension_group",
+        "sql_depends_on",
     }
 )
 
@@ -68,11 +70,11 @@ __all__ = [
     "DEFAULT_TAG_PREFIXES",
     "DEFAULT_TIME_TAG_PREFIX",
     "DIRECT_LINK_TYPES",
-    "ConceptEntity",
-    "ConceptExploreProjection",
     "ExploreEntity",
     "ExploreQueryEntity",
     "FieldEntity",
+    "GroupingEntity",
+    "GroupingExploreProjection",
     "LookmlLinkEdge",
     "LookmlLinksEntities",
     "LookmlLinksResult",
@@ -89,7 +91,7 @@ class LookmlSourceLink(BaseModel):
     lookml_link: str
 
 
-class ConceptExploreProjection(BaseModel):
+class GroupingExploreProjection(BaseModel):
     explore_id: str
     fields: list[str] = Field(default_factory=list)
     aliased_fields: dict[str, str] = Field(default_factory=dict)
@@ -99,14 +101,14 @@ class ConceptExploreProjection(BaseModel):
     explore_query_ids: list[str] = Field(default_factory=list)
 
 
-class ConceptEntity(BaseModel):
+class GroupingEntity(BaseModel):
     id: str
     namespaces: list[str] = Field(default_factory=list)
     label: str
     path: list[str] = Field(default_factory=list)
     depth: int
     parent_id: str | None = None
-    explores: dict[str, ConceptExploreProjection] = Field(default_factory=dict)
+    explores: dict[str, GroupingExploreProjection] = Field(default_factory=dict)
 
 
 class ExploreEntity(BaseModel):
@@ -136,7 +138,7 @@ class ExploreQueryEntity(BaseModel):
     filters: dict[str, str] = Field(default_factory=dict)
     limit: int | str | None = None
     sorts: list[dict[str, object]] = Field(default_factory=list)
-    concepts: list[str] = Field(default_factory=list)
+    groupings: list[str] = Field(default_factory=list)
     lookml_link: str | None = None
     source_links: list[LookmlSourceLink] = Field(default_factory=list)
     explore_url: str
@@ -159,7 +161,7 @@ class FieldEntity(BaseModel):
     description: str = ""
     hidden: bool = False
     filters: list[ApiLookmlModelExploreFieldMeasureFilters] = Field(default_factory=list)
-    concepts: list[str] = Field(default_factory=list)
+    groupings: list[str] = Field(default_factory=list)
     lookml_link: str | None = None
     source_links: list[LookmlSourceLink] = Field(default_factory=list)
     explore_url: str
@@ -172,12 +174,12 @@ class LookmlLinkEdge(BaseModel):
     link_type: str
     scope: Literal["hierarchy", "same_explore", "cross_explore"]
     reason: str
-    shared_concepts: list[str] | None = None
+    shared_groupings: list[str] | None = None
     depth: int | None = None
 
 
 class LookmlLinksEntities(BaseModel):
-    concepts: list[ConceptEntity] = Field(default_factory=list)
+    groupings: list[GroupingEntity] = Field(default_factory=list)
     explores: list[ExploreEntity] = Field(default_factory=list)
     explore_queries: list[ExploreQueryEntity] = Field(default_factory=list)
     fields: list[FieldEntity] = Field(default_factory=list)
@@ -427,7 +429,7 @@ def _resolve_measure_targets(
     return out
 
 
-def _parse_concept_tags(tags: Sequence[str], tag_prefixes: Sequence[str]) -> list[tuple[str, str, list[str]]]:
+def _parse_grouping_tags(tags: Sequence[str], tag_prefixes: Sequence[str]) -> list[tuple[str, str, list[str]]]:
     norm = [(p, p.lower(), p.rstrip(":")) for p in tag_prefixes if p]
     out: list[tuple[str, str, list[str]]] = []
     for raw in tags:
@@ -466,8 +468,8 @@ def build_lookml_links(
     resolve_view_src = _make_source_resolver(project, "view", LookmlView)
     resolve_exp_src = _make_source_resolver(project, "explore", LookmlExplore)
 
-    concepts_by_id: dict[str, ConceptEntity] = {}
-    concept_members: dict[str, list[FieldEntity]] = {}
+    groupings_by_id: dict[str, GroupingEntity] = {}
+    grouping_members: dict[str, list[FieldEntity]] = {}
     explore_entities: list[ExploreEntity] = []
     query_entities: list[ExploreQueryEntity] = []
     field_entities: list[FieldEntity] = []
@@ -482,7 +484,7 @@ def build_lookml_links(
         scope: Literal["hierarchy", "same_explore", "cross_explore"],
         reason: str,
         *,
-        shared_concepts: list[str] | None = None,
+        shared_groupings: list[str] | None = None,
         depth: int | None = None,
         symmetric: bool = False,
     ) -> None:
@@ -500,7 +502,7 @@ def build_lookml_links(
                     link_type=link_type,
                     scope=scope,
                     reason=reason,
-                    shared_concepts=shared_concepts,
+                    shared_groupings=shared_groupings,
                     depth=depth,
                 )
             )
@@ -528,7 +530,7 @@ def build_lookml_links(
         )
 
         exp_fields_by_name: dict[str, FieldEntity] = {}
-        field_leaf_concepts: dict[str, list[str]] = {}
+        field_leaf_groupings: dict[str, list[str]] = {}
         api_fields_by_name: dict[str, ApiLookmlModelExploreField] = {}
         dg_fields: dict[str, list[ApiLookmlModelExploreField]] = {}
         standalone_time_by_view: dict[str, list[ApiLookmlModelExploreField]] = {}
@@ -544,7 +546,7 @@ def build_lookml_links(
             *(
                 fp
                 for fp in (*exp.fields.filters, *exp.fields.parameters)
-                if _parse_concept_tags(fp.tags, tag_prefixes) or fp.name in query_ref_names
+                if _parse_grouping_tags(fp.tags, tag_prefixes) or fp.name in query_ref_names
             ),
         ]
         for api_f in exp_api_fields:
@@ -554,26 +556,26 @@ def build_lookml_links(
             short = (api_f.dimension_group or api_f.name).split(".", 1)[-1]
             eff_link, s_links = resolve_view_src(api_f.original_view, eff_proj, api_f.lookml_link, sec, short)
 
-            concept_ids_for_field: list[str] = []
-            for raw_tag, ns, segments in _parse_concept_tags(api_f.tags, tag_prefixes):
+            grouping_ids_for_field: list[str] = []
+            for raw_tag, ns, segments in _parse_grouping_tags(api_f.tags, tag_prefixes):
                 for depth in range(1, len(segments) + 1):
                     sub = segments[:depth]
-                    cid = ":".join(sub)
+                    gid = ":".join(sub)
                     parent_id = ":".join(sub[:-1]) if depth > 1 else None
-                    if cid not in concepts_by_id:
-                        concepts_by_id[cid] = ConceptEntity(
-                            id=cid, namespaces=[ns], label=sub[-1], path=sub, depth=depth, parent_id=parent_id
+                    if gid not in groupings_by_id:
+                        groupings_by_id[gid] = GroupingEntity(
+                            id=gid, namespaces=[ns], label=sub[-1], path=sub, depth=depth, parent_id=parent_id
                         )
-                    elif ns not in concepts_by_id[cid].namespaces:
-                        concepts_by_id[cid].namespaces.append(ns)
+                    elif ns not in groupings_by_id[gid].namespaces:
+                        groupings_by_id[gid].namespaces.append(ns)
                     if parent_id:
-                        _add_edge(parent_id, cid, "parent_of", "hierarchy", "tag_hierarchy")
-                    if cid not in concept_ids_for_field:
-                        concept_ids_for_field.append(cid)
-                leaf_cid = ":".join(segments)
-                if leaf_cid not in field_leaf_concepts.setdefault(api_f.name, []):
-                    field_leaf_concepts[api_f.name].append(leaf_cid)
-                _add_edge(f_id, leaf_cid, "concept_link", "same_explore", f"tag:{raw_tag}")
+                        _add_edge(parent_id, gid, "parent_of", "hierarchy", "tag_hierarchy")
+                    if gid not in grouping_ids_for_field:
+                        grouping_ids_for_field.append(gid)
+                leaf_gid = ":".join(segments)
+                if leaf_gid not in field_leaf_groupings.setdefault(api_f.name, []):
+                    field_leaf_groupings[api_f.name].append(leaf_gid)
+                _add_edge(f_id, leaf_gid, "grouping_link", "same_explore", f"tag:{raw_tag}")
 
             fe = FieldEntity(
                 id=f_id,
@@ -592,7 +594,7 @@ def build_lookml_links(
                 description=api_f.description or "",
                 hidden=api_f.hidden,
                 filters=list(api_f.filters or []),
-                concepts=concept_ids_for_field,
+                groupings=grouping_ids_for_field,
                 lookml_link=eff_link,
                 source_links=s_links,
                 explore_url=(
@@ -606,13 +608,20 @@ def build_lookml_links(
             field_by_id[f_id] = fe
             exp_fields_by_name[api_f.name] = fe
             _add_edge(f_id, exp_id, "in_explore", "same_explore", "explore_member")
-            for cid in concept_ids_for_field:
-                concept_members.setdefault(cid, []).append(fe)
+            for gid in grouping_ids_for_field:
+                grouping_members.setdefault(gid, []).append(fe)
             if api_f.category == "dimension":
                 if api_f.dimension_group:
                     dg_fields.setdefault(api_f.dimension_group, []).append(api_f)
                 elif _is_date_or_time_field(api_f):
                     standalone_time_by_view.setdefault(api_f.view, []).append(api_f)
+
+        for api_f in exp_api_fields:
+            f_id = exp_fields_by_name[api_f.name].id
+            for expr in (api_f.sql, *(sc.condition for sc in (api_f.sql_case or ()))):
+                for ref in _qualified_refs(expr, api_f.view):
+                    if ref != api_f.name and ref in exp_fields_by_name:
+                        _add_edge(f_id, exp_fields_by_name[ref].id, "sql_depends_on", "same_explore", "sql_ref")
 
         # ponytail: star from primary timeframe to siblings (O(K) instead of O(K^2)); switch to pairwise if callers need non-primary sibling edges directly.
         primary_tf_by_dg: dict[str, str] = {}
@@ -695,12 +704,12 @@ def build_lookml_links(
             q_id = f"{exp_id}::query::{q_name}"
             q_link, q_s_links = resolve_exp_src(exp.name, eff_proj, tl.lookml_link, "query", q_name)
             ref_in_q = {*tl.dimensions, *tl.measures, *tl.pivots, *tl.filters.keys()}
-            q_cids = sorted(
-                {cid for f_ref in ref_in_q if f_ref in exp_fields_by_name for cid in exp_fields_by_name[f_ref].concepts},
-                key=lambda c: (concepts_by_id[c].depth, c),
+            q_gids = sorted(
+                {gid for f_ref in ref_in_q if f_ref in exp_fields_by_name for gid in exp_fields_by_name[f_ref].groupings},
+                key=lambda g: (groupings_by_id[g].depth, g),
             )
-            q_leaf_cids = list(
-                dict.fromkeys(cid for f_ref in sorted(ref_in_q) for cid in field_leaf_concepts.get(f_ref, ()))
+            q_leaf_gids = list(
+                dict.fromkeys(gid for f_ref in sorted(ref_in_q) for gid in field_leaf_groupings.get(f_ref, ()))
             )
             query_entities.append(
                 ExploreQueryEntity(
@@ -717,7 +726,7 @@ def build_lookml_links(
                     filters=dict(tl.filters),
                     limit=tl.limit,
                     sorts=list(tl.sorts),
-                    concepts=q_cids,
+                    groupings=q_gids,
                     lookml_link=q_link,
                     source_links=q_s_links,
                     explore_url=_build_explore_url(
@@ -732,8 +741,8 @@ def build_lookml_links(
                 )
             )
             _add_edge(q_id, exp_id, "in_explore", "same_explore", "explore_query")
-            for cid in q_leaf_cids:
-                _add_edge(q_id, cid, "concept_link", "same_explore", "explore_query_fields")
+            for gid in q_leaf_gids:
+                _add_edge(q_id, gid, "grouping_link", "same_explore", "explore_query_fields")
             exp_q_list.append((q_id, ref_in_q))
             for f_ref in sorted(ref_in_q):
                 if f_ref in exp_fields_by_name:
@@ -757,9 +766,9 @@ def build_lookml_links(
             if fe_a.explore_id != fe_b.explore_id:
                 _add_edge(fe_a.id, fe_b.id, "dimension_group", "cross_explore", "same_underlying_dimension_group", symmetric=True)
 
-    pair_concepts: dict[tuple[str, str], set[str]] = {}
-    for cid, concept in concepts_by_id.items():
-        members = concept_members.get(cid, [])
+    pair_groupings: dict[tuple[str, str], set[str]] = {}
+    for gid, grouping in groupings_by_id.items():
+        members = grouping_members.get(gid, [])
         all_canon = sorted({m.canonical_field for m in members})
         by_exp: dict[str, list[FieldEntity]] = {}
         for m in members:
@@ -771,7 +780,7 @@ def build_lookml_links(
             present_canon = {m.canonical_field for m in ems}
             selectable = [m.name for m in ems if m.category in ("dimension", "measure")]
             vis_selectable = [m.name for m in ems if m.category in ("dimension", "measure") and not m.hidden]
-            concept.explores[exp_id] = ConceptExploreProjection(
+            grouping.explores[exp_id] = GroupingExploreProjection(
                 explore_id=exp_id,
                 fields=f_names,
                 aliased_fields={m.canonical_field: m.name for m in ems if m.view != m.original_view},
@@ -782,19 +791,19 @@ def build_lookml_links(
             )
         for fe_a, fe_b in combinations(members, 2):
             p_key = (fe_a.id, fe_b.id) if fe_a.id <= fe_b.id else (fe_b.id, fe_a.id)
-            pair_concepts.setdefault(p_key, set()).add(cid)
+            pair_groupings.setdefault(p_key, set()).add(gid)
 
-    for (aid, bid), cids in pair_concepts.items():
-        shared = sorted(cids, key=lambda c: (concepts_by_id[c].depth, c))
+    for (aid, bid), gids in pair_groupings.items():
+        shared = sorted(gids, key=lambda g: (groupings_by_id[g].depth, g))
         p_scope: Literal["same_explore", "cross_explore"] = (
             "same_explore" if field_by_id[aid].explore_id == field_by_id[bid].explore_id else "cross_explore"
         )
-        _add_edge(aid, bid, "concept_peer", p_scope, "shared_concept", shared_concepts=shared, depth=concepts_by_id[shared[-1]].depth, symmetric=True)
+        _add_edge(aid, bid, "grouping_peer", p_scope, "shared_grouping", shared_groupings=shared, depth=groupings_by_id[shared[-1]].depth, symmetric=True)
 
-    sorted_concepts = sorted(concepts_by_id.values(), key=lambda c: (c.depth, c.id))
+    sorted_groupings = sorted(groupings_by_id.values(), key=lambda g: (g.depth, g.id))
     return LookmlLinksResult(
         entities=LookmlLinksEntities(
-            concepts=sorted_concepts,
+            groupings=sorted_groupings,
             explores=explore_entities,
             explore_queries=query_entities,
             fields=field_entities,
