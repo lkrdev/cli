@@ -13,7 +13,7 @@ _HTML_TEMPLATE = r"""<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />__BASE_TAG__
-<title>LookML Concept &amp; Link Map</title>
+<title>LookML Grouping &amp; Link Map</title>
 <style>
   :root {
     --bg: #f6f8fc; --panel: #ffffff; --border: #e2e8f0; --text: #0f172a; --muted: #64748b;
@@ -194,6 +194,9 @@ _HTML_TEMPLATE = r"""<!doctype html>
   .rel-row code, .rel-row .rel-lbl { font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rel-row code { font-size: 10px; }
   .rel-x { font-size: 9px; color: var(--muted); white-space: nowrap; flex: none; }
+  .dag-row:hover { background: #f0f9ff; }
+  .dag-row.unplaced .f-lbl { color: #475569; }
+  .dag-arrow { color: #0284c7; font-weight: 700; font-size: 10px; flex: none; }
   .muted { color: var(--muted); }
   .node { cursor: pointer; transition: opacity .12s; }
   .node.dim { opacity: .42; }
@@ -202,16 +205,18 @@ _HTML_TEMPLATE = r"""<!doctype html>
     stroke: #cbd5e1; stroke-width: 1.25; opacity: .5;
     cursor: pointer; transition: stroke .12s, stroke-width .12s, opacity .12s;
   }
+  .edge.directed { marker-end: url(#arrow-rest); }
   .edge.dim { opacity: .15; }
   .edge.active, .edge:hover {
     stroke: var(--edge-color); stroke-width: 2.1; opacity: .95;
   }
+  .edge.directed.active, .edge.directed:hover { marker-end: url(#arrow-active); }
 </style>
 </head>
 <body>
 <header>
   <div class="toolbar">__BRAND_HTML__
-    <input id="search" type="text" placeholder="Search concepts and fields..." style="min-width:195px" />
+    <input id="search" type="text" placeholder="Search groupings and fields..." style="min-width:195px" />
     <select id="explore-filter" title="Filter by explore"><option value="">All explores</option></select>
     <button id="btn-l1" type="button">L1 only</button>
     <button id="btn-expand" type="button">Expand all</button>
@@ -255,7 +260,7 @@ _HTML_TEMPLATE = r"""<!doctype html>
 (() => {
   const DATA = JSON.parse(document.getElementById("links-data").textContent);
   const E = DATA.entities || {};
-  const CONCEPTS = E.concepts || [];
+  const GROUPINGS = E.groupings || [];
   const EXPLORES = E.explores || [];
   const QUERIES = E.explore_queries || [];
   const FIELDS = E.fields || [];
@@ -266,9 +271,10 @@ _HTML_TEMPLATE = r"""<!doctype html>
     similar_measure:    { color: "#2563eb", bg: "#eff6ff", fg: "#1e40af", dash: "5,3", label: "Similar Measure" },
     equivalent_measure: { color: "#0d9488", bg: "#f0fdfa", fg: "#115e59", dash: "",    label: "Equivalent Measure" },
     date_measure:       { color: "#7c3aed", bg: "#f5f3ff", fg: "#5b21b6", dash: "2,3", label: "Date Measure" },
-    cross_concept:      { color: "#db2777", bg: "#fdf2f8", fg: "#9d174d", dash: "5,2", label: "Cross-Concept" },
+    cross_grouping:     { color: "#db2777", bg: "#fdf2f8", fg: "#9d174d", dash: "5,2", label: "Cross-Grouping" },
+    sql_depends_on:     { color: "#0284c7", bg: "#f0f9ff", fg: "#0369a1", dash: "",    label: "Field DAG", directed: true },
     dimension_group:    { color: "#64748b", bg: "#f8fafc", fg: "#334155", dash: "3,3", label: "Dimension Group" },
-    concept_peer:       { color: "#d97706", bg: "#fffbeb", fg: "#92400e", dash: "4,4", label: "Concept Peer" },
+    grouping_peer:      { color: "#d97706", bg: "#fffbeb", fg: "#92400e", dash: "4,4", label: "Grouping Peer" },
   };
   const DRAWER_STYLE = {
     ...EDGE_STYLE,
@@ -281,7 +287,7 @@ _HTML_TEMPLATE = r"""<!doctype html>
     parameter:     { accent: "#7c3aed", bg: "#f3e8ff", fg: "#5b21b6", tag: "P" },
     explore_query: { accent: "#4f46e5", bg: "#eef2ff", fg: "#3730a3", tag: "Q" },
   };
-  const DEFAULT_ON = new Set(["filtered_measure", "similar_measure", "equivalent_measure", "date_measure", "cross_concept"]);
+  const DEFAULT_ON = new Set(["filtered_measure", "similar_measure", "equivalent_measure", "date_measure", "cross_grouping"]);
 
   const EXPLORE_PALETTE = [
     { bg: "#e0f2fe", fg: "#075985" },
@@ -294,7 +300,7 @@ _HTML_TEMPLATE = r"""<!doctype html>
     EXPLORES.map((e, i) => [e.id, EXPLORE_PALETTE[i % EXPLORE_PALETTE.length]])
   );
 
-  const conceptById = Object.fromEntries(CONCEPTS.map(c => [c.id, c]));
+  const groupingById = Object.fromEntries(GROUPINGS.map(g => [g.id, g]));
   const fieldById = Object.fromEntries(FIELDS.map(f => [f.id, f]));
   const queryById = Object.fromEntries(QUERIES.map(q => [q.id, q]));
   const exploreById = Object.fromEntries(EXPLORES.map(e => [e.id, e]));
@@ -316,60 +322,66 @@ _HTML_TEMPLATE = r"""<!doctype html>
     exploreText(a.explore_id || "").localeCompare(exploreText(b.explore_id || ""), undefined, { sensitivity: "base" }) ||
     (a.id || "").localeCompare(b.id || "");
 
-  const childConcepts = {};
-  for (const c of CONCEPTS) {
-    if (c.parent_id) (childConcepts[c.parent_id] ||= []).push(c);
+  const childGroupings = {};
+  for (const g of GROUPINGS) {
+    if (g.parent_id) (childGroupings[g.parent_id] ||= []).push(g);
   }
-  for (const k of Object.keys(childConcepts)) childConcepts[k].sort(cmpName);
+  for (const k of Object.keys(childGroupings)) childGroupings[k].sort(cmpName);
 
   function sameBranch(a, b) {
     return a === b || a.startsWith(b + ":") || b.startsWith(a + ":");
   }
 
-  // Place each tagged field in every distinct-branch concept it belongs to;
-  // multi-concept fields connect 1:1 across concepts (node-to-node). Queries stay in the sidebar drawer.
-  const directFieldsByConcept = {};
-  const entityConcepts = {};
+  // Place each tagged field in every distinct-branch grouping it belongs to;
+  // multi-grouping fields connect 1:1 across groupings (node-to-node). Queries stay in the sidebar drawer.
+  const directFieldsByGrouping = {};
+  const entityGroupings = {};
   const fieldCands = {};
-  const crossConceptLinks = [];
+  const crossGroupingLinks = [];
 
   for (const l of LINKS) {
-    if (l.link_type === "concept_link" && conceptById[l.target] && fieldById[l.source]) {
+    if (l.link_type === "grouping_link" && groupingById[l.target] && fieldById[l.source]) {
       (fieldCands[l.source] ||= []).push(l.target);
     }
   }
 
-  for (const [fid, rawCids] of Object.entries(fieldCands)) {
-    const cids = [];
-    for (const cid of new Set(rawCids)) {
-      if (!cids.some(k => sameBranch(k, cid))) cids.push(cid);
+  for (const [fid, rawGids] of Object.entries(fieldCands)) {
+    const gids = [];
+    for (const gid of new Set(rawGids)) {
+      if (!gids.some(k => sameBranch(k, gid))) gids.push(gid);
     }
-    entityConcepts[fid] = cids;
-    for (const cid of cids) (directFieldsByConcept[cid] ||= []).push(fieldById[fid]);
-    for (let i = 0; i < cids.length; i++) {
-      for (let j = i + 1; j < cids.length; j++) {
-        crossConceptLinks.push({
-          source: `${cids[i]}@@${fid}`,
-          target: `${cids[j]}@@${fid}`,
+    entityGroupings[fid] = gids;
+    for (const gid of gids) (directFieldsByGrouping[gid] ||= []).push(fieldById[fid]);
+    for (let i = 0; i < gids.length; i++) {
+      for (let j = i + 1; j < gids.length; j++) {
+        crossGroupingLinks.push({
+          source: `${gids[i]}@@${fid}`,
+          target: `${gids[j]}@@${fid}`,
           entityId: fid,
-          link_type: "cross_concept",
+          link_type: "cross_grouping",
           scope: "cross_explore",
-          reason: "multi_concept_node",
+          reason: "multi_grouping_node",
         });
       }
     }
   }
-  const ALL_RENDER_LINKS = [...LINKS, ...crossConceptLinks];
+  const ALL_RENDER_LINKS = [...LINKS, ...crossGroupingLinks];
+  const dagDepsBySource = {};
+  const dagUsedByTarget = {};
   const linkedFieldIds = new Set();
   for (const l of LINKS) {
+    if (l.link_type === "sql_depends_on" && fieldById[l.source] && fieldById[l.target]) {
+      (dagDepsBySource[l.source] ||= []).push(l.target);
+      (dagUsedByTarget[l.target] ||= []).push(l.source);
+    }
     if (EDGE_STYLE[l.link_type]) {
       linkedFieldIds.add(l.source);
       linkedFieldIds.add(l.target);
     }
   }
 
-  // State: L1 root concepts open by default; sub-concepts (depth >= 2) expand on click
-  const expanded = new Set(CONCEPTS.filter(c => c.depth === 1).map(c => c.id));
+  // State: L1 root groupings open by default; sub-groupings (depth >= 2) expand on click
+  const expanded = new Set(GROUPINGS.filter(g => g.depth === 1).map(g => g.id));
   const enabledTypes = new Set(Object.keys(EDGE_STYLE).filter(t => DEFAULT_ON.has(t)));
   let selectedId = null;
   let hoveredId = null;
@@ -434,21 +446,23 @@ _HTML_TEMPLATE = r"""<!doctype html>
   function fieldMatchesExplore(f) { return !exploreFilter || f.explore_id === exploreFilter; }
   function inScope(id) {
     const f = fieldById[id];
-    return Boolean(f && fieldMatchesExplore(f) && (entityConcepts[id]?.length || (showUncat && linkedFieldIds.has(id))));
+    return Boolean(f && fieldMatchesExplore(f) && (entityGroupings[id]?.length || (showUncat && linkedFieldIds.has(id))));
   }
 
+  const edgeKey = (lt, s, t) =>
+    EDGE_STYLE[lt]?.directed ? `${s}->${t}|${lt}` : (s < t ? `${s}|${t}|${lt}` : `${t}|${s}|${lt}`);
   const legendBar = document.getElementById("legend-bar");
   function syncLegend() {
     const counts = {};
     const seen = new Set();
     for (const l of ALL_RENDER_LINKS) {
       if (!EDGE_STYLE[l.link_type]) continue;
-      if (l.link_type === "cross_concept") {
+      if (l.link_type === "cross_grouping") {
         if (!inScope(l.entityId)) continue;
       } else if (!inScope(l.source) || !inScope(l.target) || l.source === l.target) {
         continue;
       }
-      const k = `${l.source}|${l.target}|${l.link_type}`;
+      const k = edgeKey(l.link_type, l.source, l.target);
       if (seen.has(k)) continue;
       seen.add(k);
       counts[l.link_type] = (counts[l.link_type] || 0) + 1;
@@ -463,9 +477,10 @@ _HTML_TEMPLATE = r"""<!doctype html>
       btn.style.setProperty("--pill-color", st.color);
       btn.style.setProperty("--pill-bg", st.bg);
       btn.style.setProperty("--pill-fg", st.fg);
-      btn.innerHTML =
-        `<svg width="13" height="6" aria-hidden="true"><line x1="1" y1="3" x2="12" y2="3" stroke="${st.color}" stroke-width="2" stroke-linecap="round"${st.dash ? ` stroke-dasharray="${st.dash}"` : ""}/></svg>` +
-        `<span>${st.label}</span><span class="legend-count">${counts[t]}</span>`;
+      const iconSvg = st.directed
+        ? `<svg width="15" height="8" aria-hidden="true"><line x1="1" y1="4" x2="10" y2="4" stroke="${st.color}" stroke-width="1.8" stroke-linecap="round"${st.dash ? ` stroke-dasharray="${st.dash}"` : ""}/><path d="M9.5 1.5 L14 4 L9.5 6.5 Z" fill="${st.color}"/></svg>`
+        : `<svg width="13" height="6" aria-hidden="true"><line x1="1" y1="3" x2="12" y2="3" stroke="${st.color}" stroke-width="2" stroke-linecap="round"${st.dash ? ` stroke-dasharray="${st.dash}"` : ""}/></svg>`;
+      btn.innerHTML = `${iconSvg}<span>${st.label}</span><span class="legend-count">${counts[t]}</span>`;
       btn.addEventListener("click", () => {
         if (enabledTypes.has(t)) enabledTypes.delete(t); else enabledTypes.add(t);
         btn.classList.toggle("off", !enabledTypes.has(t));
@@ -474,9 +489,9 @@ _HTML_TEMPLATE = r"""<!doctype html>
       legendBar.appendChild(btn);
     }
   }
-  function countSubtreeItems(cid) {
-    let n = (directFieldsByConcept[cid] || []).filter(fieldMatchesExplore).length;
-    for (const ch of (childConcepts[cid] || [])) n += 1 + countSubtreeItems(ch.id);
+  function countSubtreeItems(gid) {
+    let n = (directFieldsByGrouping[gid] || []).filter(fieldMatchesExplore).length;
+    for (const ch of (childGroupings[gid] || [])) n += 1 + countSubtreeItems(ch.id);
     return n;
   }
   function esc(s) {
@@ -504,13 +519,13 @@ _HTML_TEMPLATE = r"""<!doctype html>
       activeNodes.add(e.target);
     } else if (focusId && currentPlacedIds.has(focusId)) {
       activeNodes.add(focusId);
-      let [pCid] = splitKey(focusId);
-      while (pCid && conceptById[pCid]) {
-        activeNodes.add(pCid);
-        pCid = conceptById[pCid].parent_id;
+      let [pGid] = splitKey(focusId);
+      while (pGid && groupingById[pGid]) {
+        activeNodes.add(pGid);
+        pGid = groupingById[pGid].parent_id;
       }
-      const selC = conceptById[focusId];
-      if (selC && selC.parent_id) activeNodes.add(selC.parent_id);
+      const selG = groupingById[focusId];
+      if (selG && selG.parent_id) activeNodes.add(selG.parent_id);
       currentVisibleEdges.forEach((l, i) => {
         if (l.source === focusId || l.target === focusId) {
           activeEdgeIdx.add(i);
@@ -547,12 +562,12 @@ _HTML_TEMPLATE = r"""<!doctype html>
     const svg = canvasSvg;
     const PAD_X = 16, PAD_Y = 14, NODE_W = 208, NODE_H = 34, PILL_H = 26, ROW_GAP = 5, INDENT = 14;
 
-    const roots = CONCEPTS.filter(c => c.depth === 1).sort(cmpName);
+    const roots = GROUPINGS.filter(g => g.depth === 1).sort(cmpName);
     const uncatFields = showUncat
-      ? FIELDS.filter(f => !(entityConcepts[f.id]?.length) && linkedFieldIds.has(f.id) && fieldMatchesExplore(f)).sort(cmpName)
+      ? FIELDS.filter(f => !(entityGroupings[f.id]?.length) && linkedFieldIds.has(f.id) && fieldMatchesExplore(f)).sort(cmpName)
       : [];
 
-    const columns = roots.map(r => ({ kind: "concept", concept: r }));
+    const columns = roots.map(r => ({ kind: "grouping", grouping: r }));
     if (uncatFields.length) columns.push({ kind: "uncat", fields: uncatFields });
 
     if (!columns.length) {
@@ -561,7 +576,7 @@ _HTML_TEMPLATE = r"""<!doctype html>
       svg.setAttribute("width", "600");
       svg.setAttribute("height", "120");
       svg.setAttribute("viewBox", "0 0 600 120");
-      svg.innerHTML = `<text x="24" y="54" fill="#64748b" font-size="13">No concept or auto-linked fields match the current filters.</text>`;
+      svg.innerHTML = `<text x="24" y="54" fill="#64748b" font-size="13">No grouping or auto-linked fields match the current filters.</text>`;
       applyZoom();
       return;
     }
@@ -593,18 +608,18 @@ _HTML_TEMPLATE = r"""<!doctype html>
         return cy;
       }
 
-      function layoutConcept(c, depth) {
+      function layoutGrouping(g, depth) {
         const rx = depth * INDENT;
         const w = Math.max(158, NODE_W - Math.min(depth * 7, 24));
-        const kids = childConcepts[c.id] || [];
-        const flds = (directFieldsByConcept[c.id] || []).filter(fieldMatchesExplore).slice().sort(cmpName);
-        const totalHidden = countSubtreeItems(c.id);
-        const isRoot = c.depth === 1;
-        const isExp = expanded.has(c.id);
+        const kids = childGroupings[g.id] || [];
+        const flds = (directFieldsByGrouping[g.id] || []).filter(fieldMatchesExplore).slice().sort(cmpName);
+        const totalHidden = countSubtreeItems(g.id);
+        const isRoot = g.depth === 1;
+        const isExp = expanded.has(g.id);
         const node = pushNode({
-          id: c.id, entityId: c.id, type: isRoot ? "concept" : "subconcept",
-          rx, y: curY, w, h: PILL_H, data: c, colIdx,
-          label: c.label,
+          id: g.id, entityId: g.id, type: isRoot ? "grouping" : "subgrouping",
+          rx, y: curY, w, h: PILL_H, data: g, colIdx,
+          label: g.label,
           badge: !isExp && totalHidden > 0 ? `▸ +${totalHidden}` : (kids.length || flds.length ? "▾" : ""),
         });
         curY += PILL_H + ROW_GAP;
@@ -613,19 +628,19 @@ _HTML_TEMPLATE = r"""<!doctype html>
         const spineX = rx + 9;
         const fw = Math.max(168, NODE_W - Math.min((depth + 1) * 5, 20));
         let lastChildY = null;
-        for (const f of flds) lastChildY = pushCard(f, f.category, rx + INDENT, fw, spineX, c.id);
+        for (const f of flds) lastChildY = pushCard(f, f.category, rx + INDENT, fw, spineX, g.id);
         for (const ch of kids) {
           const cy = curY + PILL_H / 2;
           lines.push({ x1: spineX, y1: cy, x2: rx + INDENT, y2: cy });
           lastChildY = cy;
-          layoutConcept(ch, depth + 1);
+          layoutGrouping(ch, depth + 1);
         }
         if (lastChildY !== null) lines.push({ x1: spineX, y1: node.y + PILL_H, x2: spineX, y2: lastChildY });
         return node;
       }
 
-      if (col.kind === "concept") {
-        layoutConcept(col.concept, 0);
+      if (col.kind === "grouping") {
+        layoutGrouping(col.grouping, 0);
       } else {
         const hdr = pushNode({
           id: "__uncat__", entityId: "__uncat__", type: "uncat", rx: 0, y: curY, w: NODE_W, h: PILL_H,
@@ -640,7 +655,7 @@ _HTML_TEMPLATE = r"""<!doctype html>
       return { nodes, lines, maxRight, height: curY + 32 };
     });
 
-    // Resolve visible edges (node-to-node only; prefer same-column pairs when an entity appears in multiple concepts)
+    // Resolve visible edges (node-to-node only; prefer same-column pairs when an entity appears in multiple groupings)
     const localById = {};
     const nodesByEntity = {};
     colLayouts.forEach(cl => cl.nodes.forEach(n => {
@@ -652,14 +667,14 @@ _HTML_TEMPLATE = r"""<!doctype html>
     const seenVis = new Set();
     function pushVisEdge(l, sKey, tKey) {
       if (!sKey || !tKey || sKey === tKey) return;
-      const k = sKey < tKey ? `${sKey}|${tKey}|${l.link_type}` : `${tKey}|${sKey}|${l.link_type}`;
+      const k = edgeKey(l.link_type, sKey, tKey);
       if (seenVis.has(k)) return;
       seenVis.add(k);
       visibleEdges.push({ ...l, source: sKey, target: tKey });
     }
     for (const l of ALL_RENDER_LINKS) {
       if (!enabledTypes.has(l.link_type)) continue;
-      if (l.link_type === "cross_concept") {
+      if (l.link_type === "cross_grouping") {
         if (localById[l.source] && localById[l.target]) pushVisEdge(l, l.source, l.target);
         continue;
       }
@@ -727,12 +742,18 @@ _HTML_TEMPLATE = r"""<!doctype html>
         <filter id="card-shadow" x="-6%" y="-10%" width="112%" height="128%">
           <feDropShadow dx="0" dy="1.5" stdDeviation="1.8" flood-color="#0f172a" flood-opacity="0.07"/>
         </filter>
-        <linearGradient id="grad-concept" x1="0" y1="0" x2="1" y2="1">
+        <linearGradient id="grad-grouping" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stop-color="#7c3aed"/><stop offset="100%" stop-color="#4f46e5"/>
         </linearGradient>
         <linearGradient id="grad-sub" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stop-color="#f5f3ff"/><stop offset="100%" stop-color="#ede9fe"/>
         </linearGradient>
+        <marker id="arrow-rest" markerUnits="userSpaceOnUse" markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto">
+          <path d="M0,0.8 L6.5,3.5 L0,6.2 Z" fill="#94a3b8"/>
+        </marker>
+        <marker id="arrow-active" markerUnits="userSpaceOnUse" markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto">
+          <path d="M0,0.8 L6.5,3.5 L0,6.2 Z" fill="#0284c7"/>
+        </marker>
       </defs>`,
     ];
 
@@ -753,18 +774,17 @@ _HTML_TEMPLATE = r"""<!doctype html>
         const cx = Math.max(x1, x2) + bow;
         d = `M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`;
       } else {
-        const left = a.x < b.x ? a : b;
-        const right = a.x < b.x ? b : a;
-        const x1 = left.x + left.w, y1 = left.y + left.h / 2;
-        const x2 = right.x, y2 = right.y + right.h / 2;
-        const colSpan = Math.abs(right.colIdx - left.colIdx);
+        const aLeft = a.x < b.x;
+        const x1 = aLeft ? a.x + a.w : a.x, y1 = a.y + a.h / 2;
+        const x2 = aLeft ? b.x : b.x + b.w, y2 = b.y + b.h / 2;
+        const colSpan = Math.abs(b.colIdx - a.colIdx);
         const arcLift = colSpan > 1 ? -28 - (idx % 3) * 14 : 0;
-        const dx = Math.max(32, (x2 - x1) * 0.42);
+        const dx = Math.max(32, Math.abs(x2 - x1) * 0.42) * (aLeft ? 1 : -1);
         d = `M ${x1} ${y1} C ${x1 + dx} ${y1 + arcLift}, ${x2 - dx} ${y2 + arcLift}, ${x2} ${y2}`;
       }
-      const tip = `${st.label}: ${a.label} ↔ ${b.label}`;
+      const tip = `${st.label}: ${a.label} ${st.directed ? "→" : "↔"} ${b.label}`;
       out.push(
-        `<path class="edge" data-eidx="${idx}" style="--edge-color:${st.color}" d="${d}" fill="none"${st.dash ? ` stroke-dasharray="${st.dash}"` : ""}><title>${esc(tip)}</title></path>`
+        `<path class="edge${st.directed ? " directed" : ""}" data-eidx="${idx}" style="--edge-color:${st.color}" d="${d}" fill="none"${st.dash ? ` stroke-dasharray="${st.dash}"` : ""}><title>${esc(tip)}</title></path>`
       );
     });
 
@@ -772,11 +792,11 @@ _HTML_TEMPLATE = r"""<!doctype html>
       const isSel = selectedId === n.id;
       const hay = `${n.id} ${n.label} ${n.sublabel || ""} ${n.data.name || ""} ${n.data.label_short || ""} ${n.data.explore_id || ""} ${n.data.description || ""}`.toLowerCase();
       out.push(`<g class="node" data-id="${esc(n.id)}" data-type="${n.type}" data-hay="${esc(hay)}" filter="url(#card-shadow)">`);
-      if (n.type === "concept") {
-        out.push(`<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="13" fill="url(#grad-concept)" stroke="${isSel ? "#1e1b4b" : "#6d28d9"}" stroke-width="${isSel ? 2.2 : 1}" />`);
+      if (n.type === "grouping") {
+        out.push(`<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="13" fill="url(#grad-grouping)" stroke="${isSel ? "#1e1b4b" : "#6d28d9"}" stroke-width="${isSel ? 2.2 : 1}" />`);
         out.push(`<text x="${n.x + 11}" y="${n.y + 16.5}" font-size="11" font-weight="700" fill="#ffffff">${esc(trunc(n.label, 23))}</text>`);
         if (n.badge) out.push(`<text x="${n.x + n.w - 9}" y="${n.y + 16.5}" text-anchor="end" font-size="9.5" font-weight="600" fill="#e9d5ff">${esc(n.badge)}</text>`);
-      } else if (n.type === "subconcept") {
+      } else if (n.type === "subgrouping") {
         out.push(`<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="13" fill="url(#grad-sub)" stroke="${isSel ? "#4c1d95" : "#8b5cf6"}" stroke-width="${isSel ? 2.2 : 1.2}" />`);
         out.push(`<text x="${n.x + 10}" y="${n.y + 16.5}" font-size="10.5" font-weight="650" fill="#4c1d95">${esc(trunc(n.label, 21))}</text>`);
         if (n.badge) out.push(`<text x="${n.x + n.w - 8}" y="${n.y + 16.5}" text-anchor="end" font-size="9.5" font-weight="700" fill="#7c3aed">${esc(n.badge)}</text>`);
@@ -830,10 +850,10 @@ _HTML_TEMPLATE = r"""<!doctype html>
       el.addEventListener("mouseleave", () => { hoveredId = null; applyFocus(); });
       el.addEventListener("click", ev => {
         ev.stopPropagation();
-        if (typ === "concept" || typ === "subconcept") {
+        if (typ === "grouping" || typ === "subgrouping") {
           if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
         }
-        selectedId = selectedId === id && typ !== "concept" && typ !== "subconcept" ? null : id;
+        selectedId = selectedId === id && typ !== "grouping" && typ !== "subgrouping" ? null : id;
         render();
         if (selectedId && selectedId !== "__uncat__") renderDrawer(selectedId);
         else document.getElementById("drawer").classList.remove("open");
@@ -859,17 +879,17 @@ _HTML_TEMPLATE = r"""<!doctype html>
 
   function renderDrawer(nodeKey) {
     const drawer = document.getElementById("drawer");
-    const [activeCid, id] = splitKey(nodeKey);
-    const c = conceptById[id];
+    const [activeGid, id] = splitKey(nodeKey);
+    const g = groupingById[id];
     const f = fieldById[id];
     const parts = [];
-    if (c) {
-      const nsList = (c.namespaces || []).filter(n => n !== "concept");
-      if ((c.path || []).length > 1) {
-        parts.push(`<div class="crumb">${c.path.slice(0, -1).map(p => `<span>${esc(p)}</span>`).join('<span class="crumb-sep">›</span>')}<span class="crumb-sep">›</span><strong>${esc(c.label)}</strong></div>`);
+    if (g) {
+      const nsList = (g.namespaces || []).filter(n => n !== "grouping");
+      if ((g.path || []).length > 1) {
+        parts.push(`<div class="crumb">${g.path.slice(0, -1).map(p => `<span>${esc(p)}</span>`).join('<span class="crumb-sep">›</span>')}<span class="crumb-sep">›</span><strong>${esc(g.label)}</strong></div>`);
       }
-      parts.push(`<h2>${esc(c.label)}${nsList.length ? ` <span class="badge" style="vertical-align:middle">${esc(nsList.join(", "))}</span>` : ""}</h2>`);
-      const expEntries = Object.entries(c.explores || {}).filter(([eid]) => !exploreFilter || eid === exploreFilter);
+      parts.push(`<h2>${esc(g.label)}${nsList.length ? ` <span class="badge" style="vertical-align:middle">${esc(nsList.join(", "))}</span>` : ""}</h2>`);
+      const expEntries = Object.entries(g.explores || {}).filter(([eid]) => !exploreFilter || eid === exploreFilter);
       parts.push(`<h3>Explores (${expEntries.length})</h3>`);
       for (const [eid, proj] of expEntries) {
         const ec = exploreColors[eid] || { bg: "#f1f5f9", fg: "#334155" };
@@ -883,9 +903,9 @@ _HTML_TEMPLATE = r"""<!doctype html>
           for (const pf of projFields) {
             const fs = FIELD_STYLE[pf.category] || FIELD_STYLE.dimension;
             const aliasChip = pf.view !== pf.original_view ? `<span class="rel-x">from ${esc(pf.original_view)}</span>` : "";
-            const jumpCid = (entityConcepts[pf.id] || []).find(cid => sameBranch(cid, c.id)) || (entityConcepts[pf.id] || [])[0] || c.id;
+            const jumpGid = (entityGroupings[pf.id] || []).find(gid => sameBranch(gid, g.id)) || (entityGroupings[pf.id] || [])[0] || g.id;
             const lblMarkup = devView ? `<code class="f-lbl">${esc(pf.name)}</code>` : `<span class="f-lbl">${esc(fieldText(pf))}</span>`;
-            parts.push(`<div class="f-row" data-jump="${esc(`${jumpCid}@@${pf.id}`)}" title="${esc(devView ? (pf.label_short || pf.name) : pf.name)}"><span class="f-main"><span class="tag-pill" style="background:${fs.bg};color:${fs.fg}">${fs.tag}</span>${lblMarkup}</span>${aliasChip}</div>`);
+            parts.push(`<div class="f-row" data-jump="${esc(`${jumpGid}@@${pf.id}`)}" title="${esc(devView ? (pf.label_short || pf.name) : pf.name)}"><span class="f-main"><span class="tag-pill" style="background:${fs.bg};color:${fs.fg}">${fs.tag}</span>${lblMarkup}</span>${aliasChip}</div>`);
           }
         }
         const projQueries = (proj.explore_query_ids || []).map(qid => queryById[qid]).filter(Boolean).sort(cmpName);
@@ -920,18 +940,54 @@ _HTML_TEMPLATE = r"""<!doctype html>
           parts.push(`<div class="list-item"><span class="badge">${esc(sl.kind)}</span> <a href="${esc(sl.lookml_link)}" target="_blank" rel="noopener">${esc(sl.file)}:${sl.line}</a></div>`);
         }
       }
-      const leafConcepts = entityConcepts[id] || [];
-      if (leafConcepts.length) {
-        parts.push(`<h3>Concepts</h3><div class="meta-row">${leafConcepts.map(cid => `<span class="badge" style="background:#f5f3ff;color:#5b21b6;cursor:pointer" data-jump="${esc(`${cid}@@${id}`)}">${esc(cid)}</span>`).join("")}</div>`);
+      const leafGroupings = entityGroupings[id] || [];
+      if (leafGroupings.length) {
+        parts.push(`<h3>Groupings</h3><div class="meta-row">${leafGroupings.map(gid => `<span class="badge" style="background:#f5f3ff;color:#5b21b6;cursor:pointer" data-jump="${esc(`${gid}@@${id}`)}">${esc(gid)}</span>`).join("")}</div>`);
+      }
+      const directDeps = dagDepsBySource[id] || [];
+      const directUsedBy = dagUsedByTarget[id] || [];
+      if (directDeps.length || directUsedBy.length) {
+        const sortFids = arr => arr.slice().sort((a, b) => cmpName(fieldById[a], fieldById[b]));
+        function renderDagRow(fid, depth, arrow, isCycle) {
+          const df = fieldById[fid];
+          if (!df) return "";
+          const fs = FIELD_STYLE[df.category] || FIELD_STYLE.dimension;
+          const gids = entityGroupings[fid] || [];
+          const jumpKey = gids.length
+            ? `${gids.find(gid => gid === activeGid) || gids[0]}@@${fid}`
+            : (currentPlacedIds.has(`__uncat__@@${fid}`) ? `__uncat__@@${fid}` : fid);
+          const lbl = devView ? `<code class="f-lbl">${esc(df.name)}</code>` : `<span class="f-lbl">${esc(fieldText(df))}</span>`;
+          const meta = isCycle
+            ? "cycle"
+            : (!devView && df.view !== f.view ? `${df.view} · ${df.field_type}` : df.field_type);
+          return `<div class="f-row dag-row${gids.length ? "" : " unplaced"}" style="padding-left:${4 + depth * 12}px" data-jump="${esc(jumpKey)}" title="${esc(`${df.name} (${df.category}:${df.field_type})`)}"><span class="f-main"><span class="dag-arrow">${arrow}</span><span class="tag-pill" style="background:${fs.bg};color:${fs.fg}">${fs.tag}</span>${lbl}</span><span class="rel-x">${esc(meta)}</span></div>`;
+        }
+        function renderUsesTree(curId, depth, pathSet) {
+          let html = "";
+          for (const depId of sortFids(dagDepsBySource[curId] || [])) {
+            const isCycle = pathSet.has(depId);
+            html += renderDagRow(depId, depth, "→", isCycle);
+            if (!isCycle && depth < 12) html += renderUsesTree(depId, depth + 1, new Set([...pathSet, depId]));
+          }
+          return html;
+        }
+        parts.push(`<h3>Field Dependencies</h3>`);
+        if (directDeps.length) {
+          parts.push(`<div class="exp-sec">Uses</div>` + renderUsesTree(id, 0, new Set([id])));
+        }
+        if (directUsedBy.length) {
+          const usedSorted = sortFids(directUsedBy);
+          parts.push(`<div class="exp-sec">Used by (${usedSorted.length})</div>` + usedSorted.map(uid => renderDagRow(uid, 0, "←", false)).join(""));
+        }
       }
       const grouped = {};
       for (const l of LINKS) {
-        if ((l.source !== id && l.target !== id) || !DRAWER_STYLE[l.link_type] || l.link_type === "concept_peer") continue;
+        if ((l.source !== id && l.target !== id) || !DRAWER_STYLE[l.link_type] || l.link_type === "grouping_peer" || l.link_type === "sql_depends_on") continue;
         (grouped[l.link_type] ||= []).push(l);
       }
-      const otherConcepts = leafConcepts.filter(cid => cid !== activeCid);
-      if (otherConcepts.length) {
-        grouped.cross_concept = otherConcepts.map(cid => ({ otherCid: cid, jumpKey: `${cid}@@${id}` }));
+      const otherGroupings = leafGroupings.filter(gid => gid !== activeGid);
+      if (otherGroupings.length) {
+        grouped.cross_grouping = otherGroupings.map(gid => ({ otherGid: gid, jumpKey: `${gid}@@${id}` }));
       }
       const groupKeys = Object.keys(DRAWER_STYLE).filter(k => grouped[k]?.length);
       if (groupKeys.length) {
@@ -941,8 +997,8 @@ _HTML_TEMPLATE = r"""<!doctype html>
           const st = DRAWER_STYLE[lt];
           parts.push(`<div class="rel-group"><div class="rel-hdr"><span class="rel-dot" style="background:${st.color}"></span>${esc(st.label)} (${grouped[lt].length})</div>`);
           for (const l of grouped[lt]) {
-            if (lt === "cross_concept") {
-              parts.push(`<div class="rel-row" style="cursor:pointer" data-jump="${esc(l.jumpKey)}"><code>${esc(l.otherCid)}</code><span class="rel-x">jump →</span></div>`);
+            if (lt === "cross_grouping") {
+              parts.push(`<div class="rel-row" style="cursor:pointer" data-jump="${esc(l.jumpKey)}"><code>${esc(l.otherGid)}</code><span class="rel-x">jump →</span></div>`);
               continue;
             }
             const other = l.source === id ? l.target : l.source;
@@ -968,10 +1024,10 @@ _HTML_TEMPLATE = r"""<!doctype html>
       el.addEventListener("click", () => {
         const jumpKey = el.getAttribute("data-jump");
         if (!jumpKey) return;
-        const [pCid] = splitKey(jumpKey);
-        if (pCid && conceptById[pCid]) {
-          let cur = conceptById[pCid];
-          while (cur) { expanded.add(cur.id); cur = cur.parent_id ? conceptById[cur.parent_id] : null; }
+        const [pGid] = splitKey(jumpKey);
+        if (pGid && groupingById[pGid]) {
+          let cur = groupingById[pGid];
+          while (cur) { expanded.add(cur.id); cur = cur.parent_id ? groupingById[cur.parent_id] : null; }
         }
         selectedId = jumpKey;
         render();
@@ -1000,11 +1056,11 @@ _HTML_TEMPLATE = r"""<!doctype html>
   document.getElementById("toggle-uncat").addEventListener("change", e => { showUncat = e.target.checked; render(); });
   document.getElementById("btn-l1").addEventListener("click", () => {
     expanded.clear();
-    CONCEPTS.filter(c => c.depth === 1).forEach(c => expanded.add(c.id));
+    GROUPINGS.filter(g => g.depth === 1).forEach(g => expanded.add(g.id));
     render();
   });
   document.getElementById("btn-expand").addEventListener("click", () => {
-    CONCEPTS.forEach(c => expanded.add(c.id));
+    GROUPINGS.forEach(g => expanded.add(g.id));
     render();
   });
   document.getElementById("zoom-out").addEventListener("click", () => setZoom(zoom - 0.15));
@@ -1046,7 +1102,7 @@ def render_links_html(
     nonce: str | None = None,
     show_brand: bool = True,
 ) -> str:
-    """Render a zero-dependency scrollable HTML/SVG concept map from a LookmlLinksResult."""
+    """Render a zero-dependency scrollable HTML/SVG grouping map from a LookmlLinksResult."""
     safe_json = result.model_dump_json().replace("</", "<\\/")
     cleaned_base = base_url.strip().rstrip("/") if base_url else ""
     base_tag = (
@@ -1054,7 +1110,7 @@ def render_links_html(
         if cleaned_base.lower().startswith(("http://", "https://"))
         else ""
     )
-    brand_html = '\n    <span class="brand"><span class="brand-dot"></span>LookML Concept Map</span>' if show_brand else ""
+    brand_html = '\n    <span class="brand"><span class="brand-dot"></span>LookML Grouping Map</span>' if show_brand else ""
     nonce_attr = f' nonce="{_html_escape(nonce, quote=True)}"' if nonce else ""
     return (
         _HTML_TEMPLATE.replace("__BASE_TAG__", base_tag, 1)

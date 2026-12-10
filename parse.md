@@ -10,7 +10,7 @@
 | `lkr parse lookml` | Parse a LookML project directory (`--path`), file (`--file`), or inline string (`--lookml`) with model assembly, extensions/refinements, and source file/line positions. |
 | `lkr parse sql-lookml-compare` | Map SQL queries (`--sql` / `--sql-file`) to LookML views, dimensions, measures, and explores (`--path` / `--lookml-file` / `--lookml`) with exact source file and line numbers. |
 | `lkr parse lookml-to-api` | Generate offline Looker SDK `all_lookml_models` and `lookml_model_explore` responses directly from local LookML files (pass `--exclude-hidden` to skip hidden explores and hidden fields). |
-| `lkr parse lookml-to-links` | Build Knowledge-Catalog-ready entities (N-layer tag concepts/glossaries, explores, explore queries, fields) and direct links (filtered/similar/equivalent measures, concept links, `dimension_group`, `date_measure`, relative `/explore/*`, LookML `?line=N&tab=file`, and optional Looker Data Dictionary URLs). |
+| `lkr parse lookml-to-links` | Build Knowledge-Catalog-ready entities (N-layer tag groupings/glossaries, explores, explore queries, fields) and direct links (filtered/similar/equivalent measures, grouping links, `dimension_group`, `date_measure`, `sql_depends_on` Field DAG, relative `/explore/*`, LookML `?line=N&tab=file`, and optional Looker Data Dictionary URLs). |
 | `lkr parse lookml-database-compare` | Compile physical database tables and columns referenced across LookML explores and bidirectionally validate them against the database schema. |
 
 ---
@@ -67,27 +67,28 @@ Per-explore compilation errors (`{"model": str, "explore": str, "error": str}`) 
 
 ---
 
-## Concept, Glossary, and Measure/Dimension Linking (`lkr parse lookml-to-links`)
+## Grouping, Glossary, and Measure/Dimension Linking (`lkr parse lookml-to-links`)
 
-`lkr parse lookml-to-links` reuses `lkr parse lookml-to-api` (or consumes its output via `--api-json -`) to build a Knowledge-Catalog-ready `{entities, links}` graph of N-layer tag concepts/glossaries, Looker Explores, Explore `query:` blocks (`turtle_looks`), and explore-scoped fields—emitting relative Looker URLs only (no database entities or DB links).
+`lkr parse lookml-to-links` reuses `lkr parse lookml-to-api` (or consumes its output via `--api-json -`) to build a Knowledge-Catalog-ready `{entities, links}` graph of N-layer tag groupings/glossaries, Looker Explores, Explore `query:` blocks (`turtle_looks`), and explore-scoped fields—emitting relative Looker URLs only (no database entities or DB links).
 
 ### Tag Conventions
 
-- **N-layer concepts & glossaries** (`--tag-prefix`, repeatable; defaults: `concept:`, `glossary:`): split on `:` after the prefix preserving exact user-friendly labels (no normalization). For example, `tags: ["concept:Finance:Gross Margin:Net"]` emits three linked concept entities (`Finance` → `Finance:Gross Margin` → `Finance:Gross Margin:Net`) with `parent_of` links and per-explore projections (`fields`, `aliased_fields`, `hidden_fields`, `missing_fields`, runnable `/explore/...` mini-explore URL, and matching `explore_query_ids`).
+- **N-layer groupings & glossaries** (`--tag-prefix`, repeatable; defaults: `grouping:`, `glossary:`, `concept:`): split on `:` after the prefix preserving exact user-friendly labels (no normalization). For example, `tags: ["grouping:Finance:Gross Margin:Net"]` emits three linked grouping entities (`Finance` → `Finance:Gross Margin` → `Finance:Gross Margin:Net`) with `parent_of` links and per-explore projections (`fields`, `aliased_fields`, `hidden_fields`, `missing_fields`, runnable `/explore/...` query URL, and matching `explore_query_ids`).
 - **Date-to-measure time binding** (`--time-tag-prefix`, default `time:`): explicit `tags: ["time:created"]` or `tags: ["time:returned_date"]` on measures disambiguates multi-date views (resolving in priority order: `time:` tag → `period_over_period` `based_on_time` → measure date `filters:` → unambiguous single time `dimension_group`/dimension on the measure's resolved view).
 
 ### Link Types
 
 | `link_type` | Direct? | Meaning |
 | :--- | :---: | :--- |
-| `parent_of` | No | N-layer concept hierarchy (`Finance` → `Finance:Gross Margin`) |
-| `concept_link` | No | Field → leaf concept entity |
-| `concept_peer` | Yes | Fields sharing ≥ 1 concept (single edge per pair with `shared_concepts` and deepest `depth`) |
+| `parent_of` | No | N-layer grouping hierarchy (`Finance` → `Finance:Gross Margin`) |
+| `grouping_link` | No | Field or `explore_query` → leaf grouping entity |
+| `grouping_peer` | Yes | Fields sharing ≥ 1 grouping (single edge per pair with `shared_groupings` and deepest `depth`) |
 | `filtered_measure` | Yes | Measures resolving to the same target and aggregation type with different `filters:` (e.g. `count` ↔ `returned_count`) |
 | `similar_measure` | Yes | Measures resolving to the same target with different aggregation types (including across bare joins) or `period_over_period` `based_on` |
 | `equivalent_measure` | Yes | Identical measures across explores (including `from:` aliases and symmetric `one_to_many` promotions) |
 | `dimension_group` | Yes | Uncollapsed timeframes belonging to the same `dimension_group` (primary-timeframe star + cross-explore primary links) |
 | `date_measure` | No | Measure → bound date/time field |
+| `sql_depends_on` | Yes | Directed Field DAG dependency (`dependent` → `referenced` via `${field}` / `${view.field}` / Liquid `._sql` in `sql:` and `case:` blocks; toggleable in `--format html`, full tree in sidebar **Field Dependencies**) |
 | `in_explore` | No | Field or `explore_query` → Looker Explore |
 | `used_in_query` | No | Field → LookML `explore` `query:` block |
 
@@ -110,17 +111,17 @@ uvx lkr-dev-cli parse lookml-to-api --path ./lookml \
 # Filter to specific link types and custom tag prefixes
 uvx lkr-dev-cli parse lookml-to-links \
   --path ./lookml \
-  --tag-prefix concept: --tag-prefix domain: \
+  --tag-prefix grouping: --tag-prefix domain: \
   --include-link-type filtered_measure --include-link-type similar_measure --include-link-type date_measure
 
-# Render a zero-dependency, scrollable interactive HTML concept map (L1 expanded; click sub-concepts to expand)
+# Render a zero-dependency, scrollable interactive HTML grouping map (L1 expanded; click sub-groupings to expand)
 uvx lkr-dev-cli parse lookml-to-links \
   --path ./lookml \
   --include-data-dictionary \
   --format html \
-  --output concept_map.html
+  --output grouping_map.html
 ```
 
-### Interactive HTML Concept Map Preview (`--format html`)
+### Interactive HTML Grouping Map Preview (`--format html`)
 
-![LookML Concept & Link Map](assets/lookml_concept_map.png)
+![LookML Grouping & Link Map](https://raw.githubusercontent.com/lkrdev/cli/main/assets/lookml_grouping_map.png)

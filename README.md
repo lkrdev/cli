@@ -160,7 +160,7 @@ See the full **[Skills README](./skills/README.md)** for the architecture, verif
 
 ## Parse (`lkr parse`)
 
-Parse SQL queries, assemble LookML projects (including `extends` and `+` refinements), map SQL queries to LookML fields (`sql-lookml-compare`), generate offline Looker API explore payloads (`lookml-to-api`), and bidirectionally compare LookML explores against database schemas (`lookml-database-compare`).
+Parse SQL queries, assemble LookML projects (including `extends` and `+` refinements), map SQL queries to LookML fields (`sql-lookml-compare`), generate offline Looker API explore payloads (`lookml-to-api`), build Knowledge-Catalog-ready grouping/glossary/measure link graphs and interactive HTML grouping maps (`lookml-to-links`), and bidirectionally compare LookML explores against database schemas (`lookml-database-compare`).
 
 For full usage, how `lookml-database-compare` complements Looker's CI/CD and `spectacles` SQL Validator, and the reference of `warnings` and `compile_errors`, see the [Parse docs](./parse.md).
 

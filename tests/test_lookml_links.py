@@ -67,7 +67,7 @@ def _write_ecomm_project(tmp_path: Path) -> Path:
 
   filter: reporting_window {
     type: date
-    tags: ["concept:Finance"]
+    tags: ["grouping:Finance"]
   }
 
   measure: count {
@@ -89,7 +89,7 @@ def _write_ecomm_project(tmp_path: Path) -> Path:
   measure: total_sale_price {
     type: sum
     sql: ${sale_price} ;;
-    tags: ["certified", "concept:Finance:Revenue"]
+    tags: ["certified", "grouping:Finance:Revenue"]
   }
 
   measure: returned_total_sale_price {
@@ -108,7 +108,7 @@ def _write_ecomm_project(tmp_path: Path) -> Path:
 view: +order_items {
   measure: total_sale_price {
     description: "Refined total sale price"
-    tags: ["certified", "concept:Finance:Revenue", "time:created_date"]
+    tags: ["certified", "grouping:Finance:Revenue", "time:created_date"]
   }
 
   measure: total_sale_price_yoy {
@@ -233,19 +233,19 @@ explore: orders {
     return tmp_path
 
 
-def test_measures_concepts_refinements_and_cross_explore(tmp_path: Path) -> None:
+def test_measures_groupings_refinements_and_cross_explore(tmp_path: Path) -> None:
     proj_dir = _write_ecomm_project(tmp_path)
     res = parse_lookml_to_links(path=proj_dir, include_data_dictionary=True)
 
     links = res.links
-    concepts = {c.id: c for c in res.entities.concepts}
+    groupings = {g.id: g for g in res.entities.groupings}
     fields = {f.id: f for f in res.entities.fields}
     explores = {e.id: e for e in res.entities.explores}
     queries = {q.id: q for q in res.entities.explore_queries}
 
     # Zero DB entities or links
     assert set(res.entities.model_dump().keys()) == {
-        "concepts",
+        "groupings",
         "explores",
         "explore_queries",
         "fields",
@@ -280,21 +280,37 @@ def test_measures_concepts_refinements_and_cross_explore(tmp_path: Path) -> None
     assert "similar_measure" in _edge_types(oi_ret_sale, oi_bare_avg)
 
     # Gross margin (different calculation) is NOT auto-linked to total_sale_price,
-    # ONLY linked via concept_peer under Finance
+    # ONLY linked via grouping_peer under Finance
     gm_sale_types = _edge_types(oi_sale, oi_gm)
-    assert gm_sale_types == {"concept_peer"}
+    assert gm_sale_types == {"grouping_peer"}
     peer_edge = next(
         e
         for e in links
-        if e.link_type == "concept_peer"
+        if e.link_type == "grouping_peer"
         and {e.source, e.target} == {oi_sale, oi_gm}
     )
-    assert peer_edge.shared_concepts == ["Finance"]
+    assert peer_edge.shared_groupings == ["Finance"]
     assert peer_edge.depth == 1
 
     # Cross-explore equivalent measures (including symmetric one_to_many promotion sum_distinct/count_distinct)
     assert "equivalent_measure" in _edge_types(oi_count, li_count)
     assert "equivalent_measure" in _edge_types(oi_sale, li_sale)
+
+    # Directed Field DAG (sql_depends_on) chains, including untagged intermediate/leaf fields & aliased views
+    dag_edges = {(e.source, e.target) for e in links if e.link_type == "sql_depends_on"}
+    oi_gm_dim = "thelook::order_items::finance_fields.gross_margin"
+    oi_sale_dim = "thelook::order_items::order_items.sale_price"
+    ii_cost_dim = "thelook::order_items::inventory_items.cost"
+    assert (oi_gm, oi_gm_dim) in dag_edges
+    assert (oi_gm_dim, oi_sale_dim) in dag_edges
+    assert (oi_gm_dim, ii_cost_dim) in dag_edges
+    assert (oi_sale, oi_sale_dim) in dag_edges
+    assert (oi_ret_sale, oi_sale_dim) in dag_edges
+    assert (oi_bare_avg, oi_sale_dim) in dag_edges
+    assert (li_sale, "thelook::orders::line_items.sale_price") in dag_edges
+    # Strictly directed: target does not point back to source
+    assert (oi_gm_dim, oi_gm) not in dag_edges
+    assert (oi_sale_dim, oi_sale) not in dag_edges
     cross_edge = next(
         e
         for e in links
@@ -303,27 +319,28 @@ def test_measures_concepts_refinements_and_cross_explore(tmp_path: Path) -> None
     )
     assert cross_edge.scope == "cross_explore"
 
-    # N-layer un-normalized concepts with friendly labels & exact parent_id
-    assert "Finance" in concepts
-    assert "Finance:Gross Margin" in concepts
-    assert "Finance:Gross Margin:Net" in concepts
-    assert "Finance:Revenue" in concepts
-    assert "Order Lifecycle:Status" in concepts
-    assert "certified" not in concepts
-    assert "low_cardinality_enum" not in concepts
+    # N-layer un-normalized groupings with friendly labels & exact parent_id
+    # (verifies grouping:, glossary:, and concept: default tag prefixes all merge cleanly)
+    assert "Finance" in groupings
+    assert "Finance:Gross Margin" in groupings
+    assert "Finance:Gross Margin:Net" in groupings
+    assert "Finance:Revenue" in groupings
+    assert "Order Lifecycle:Status" in groupings
+    assert "certified" not in groupings
+    assert "low_cardinality_enum" not in groupings
 
-    assert concepts["Finance"].parent_id is None
-    assert concepts["Finance"].depth == 1
-    assert concepts["Finance"].namespaces == ["concept"]
-    assert concepts["Finance:Gross Margin"].parent_id == "Finance"
-    assert concepts["Finance:Gross Margin"].depth == 2
-    assert concepts["Finance:Gross Margin"].label == "Gross Margin"
-    assert concepts["Finance:Gross Margin:Net"].parent_id == "Finance:Gross Margin"
-    assert concepts["Finance:Gross Margin:Net"].depth == 3
+    assert groupings["Finance"].parent_id is None
+    assert groupings["Finance"].depth == 1
+    assert set(groupings["Finance"].namespaces) == {"grouping", "concept"}
+    assert groupings["Finance:Gross Margin"].parent_id == "Finance"
+    assert groupings["Finance:Gross Margin"].depth == 2
+    assert groupings["Finance:Gross Margin"].label == "Gross Margin"
+    assert groupings["Finance:Gross Margin:Net"].parent_id == "Finance:Gross Margin"
+    assert groupings["Finance:Gross Margin:Net"].depth == 3
 
-    # Per-explore concept diffs (Finance has gross_margin in order_items, missing in orders, aliased sale_price)
-    fin_exp_oi = concepts["Finance"].explores["thelook::order_items"]
-    fin_exp_orders = concepts["Finance"].explores["thelook::orders"]
+    # Per-explore grouping diffs (Finance has gross_margin in order_items, missing in orders, aliased sale_price)
+    fin_exp_oi = groupings["Finance"].explores["thelook::order_items"]
+    fin_exp_orders = groupings["Finance"].explores["thelook::orders"]
     assert "order_items.total_sale_price" in fin_exp_oi.fields
     assert "finance_fields.total_gross_margin" in fin_exp_oi.fields
     assert fin_exp_oi.missing_fields == []
@@ -397,17 +414,17 @@ def test_measures_concepts_refinements_and_cross_explore(tmp_path: Path) -> None
     assert "vis=" not in q_ent.explore_url
     assert q_ent.lookml_link is not None and "&tab=file" in q_ent.lookml_link
     assert "used_in_query" in _edge_types(oi_sale, q_ent.id)
-    assert "Finance" in q_ent.concepts
-    assert "Finance:Gross Margin:Net" in q_ent.concepts
-    assert "concept_link" in _edge_types(q_ent.id, "Finance:Revenue")
-    assert "concept_link" in _edge_types(q_ent.id, "Finance:Gross Margin:Net")
+    assert "Finance" in q_ent.groupings
+    assert "Finance:Gross Margin:Net" in q_ent.groupings
+    assert "grouping_link" in _edge_types(q_ent.id, "Finance:Revenue")
+    assert "grouping_link" in _edge_types(q_ent.id, "Finance:Gross Margin:Net")
 
-    # Tagged filter field is emitted, linked to its concept, and uses ?f[...] Explore URL
+    # Tagged filter field is emitted, linked to its grouping, and uses ?f[...] Explore URL
     oi_filter = "thelook::order_items::order_items.reporting_window"
     assert oi_filter in fields
     assert fields[oi_filter].category == "filter"
     assert fields[oi_filter].explore_url == "/explore/thelook/order_items?f[order_items.reporting_window]="
-    assert "concept_link" in _edge_types(oi_filter, "Finance")
+    assert "grouping_link" in _edge_types(oi_filter, "Finance")
 
     # Optional Data Dictionary URLs (verified app-data-dictionary routes: pane/0)
     assert explores["thelook::order_items"].data_dictionary_url == (
@@ -450,6 +467,12 @@ def test_n_hop_expansion_cycles_and_date_filter_links() -> None:
         filters: [created_date: "30 days"]
       }
       measure: sum_cyclic { type: sum sql: ${cyc_a} ;; }
+      dimension: amt_tier {
+        case: {
+          when: { sql: ${base_amt} > 100 ;; label: "High" }
+          else: "Low"
+        }
+      }
     }
     explore: orders {}
     """
@@ -464,6 +487,14 @@ def test_n_hop_expansion_cycles_and_date_filter_links() -> None:
         }
         for e in res.links
     )
+    # Field DAG covers multi-hop chains, cycles, and case: when.sql references
+    dag_pairs = {(e.source, e.target) for e in res.links if e.link_type == "sql_depends_on"}
+    assert ("inline::orders::orders.avg_4_hops", "inline::orders::orders.hop4") in dag_pairs
+    assert ("inline::orders::orders.hop4", "inline::orders::orders.hop3") in dag_pairs
+    assert ("inline::orders::orders.hop1", "inline::orders::orders.base_amt") in dag_pairs
+    assert ("inline::orders::orders.cyc_a", "inline::orders::orders.cyc_b") in dag_pairs
+    assert ("inline::orders::orders.cyc_b", "inline::orders::orders.cyc_a") in dag_pairs
+    assert ("inline::orders::orders.amt_tier", "inline::orders::orders.base_amt") in dag_pairs
     # Measure filtering on created_date links via date_measure even with 2 date groups
     assert any(
         e.link_type == "date_measure"
@@ -480,7 +511,7 @@ def test_n_hop_expansion_cycles_and_date_filter_links() -> None:
       measure: total_amt { type: sum sql: ${TABLE}.amount ;; }
     }
     view: +orders_v1 {
-      measure: total_amt { tags: ["concept:Finance"] }
+      measure: total_amt { tags: ["grouping:Finance"] }
     }
     view: orders_v2 {
       sql_table_name: prod.orders ;;
@@ -519,7 +550,7 @@ def test_cli_flags_link_filters_and_api_json_pipe(tmp_path: Path) -> None:
     data_nd = json.loads(res_no_direct.stdout)
     link_types_nd = {e["link_type"] for e in data_nd["links"]}
     assert not (link_types_nd & DIRECT_LINK_TYPES)
-    assert "concept_link" in link_types_nd
+    assert "grouping_link" in link_types_nd
     assert "date_measure" in link_types_nd
 
     # 2. --include-link-type / --exclude-link-type + custom --data-dictionary-id
@@ -575,8 +606,9 @@ def test_cli_flags_link_filters_and_api_json_pipe(tmp_path: Path) -> None:
     )
     assert pipe_cli.exit_code == 0, pipe_cli.output
     pipe_data = json.loads(pipe_cli.stdout)
-    assert any(c["id"] == "Finance:Gross Margin:Net" for c in pipe_data["entities"]["concepts"])
+    assert any(g["id"] == "Finance:Gross Margin:Net" for g in pipe_data["entities"]["groupings"])
     assert any(e["link_type"] == "filtered_measure" for e in pipe_data["links"])
+    assert any(e["link_type"] == "sql_depends_on" for e in pipe_data["links"])
     assert all(
         f["lookml_link"].endswith("&tab=file")
         for f in pipe_data["entities"]["fields"]
@@ -596,7 +628,7 @@ def test_invalid_link_type_raises_value_error() -> None:
 
 def test_cli_format_html_zero_dependency_output(tmp_path: Path) -> None:
     proj_dir = _write_ecomm_project(tmp_path)
-    out_html = tmp_path / "concept_map.html"
+    out_html = tmp_path / "grouping_map.html"
     res = runner.invoke(
         app,
         [
@@ -617,15 +649,21 @@ def test_cli_format_html_zero_dependency_output(tmp_path: Path) -> None:
     # Zero external scripts/stylesheets (100% offline self-contained)
     assert "<script src=" not in html
     assert '<link rel="stylesheet"' not in html
-    # Embedded JSON payload includes concepts, cross-explore IDs, and Data Dictionary links
+    # Embedded JSON payload includes groupings, cross-explore IDs, and Data Dictionary links
     assert "Finance:Gross Margin:Net" in html
     assert "thelook::order_items" in html
     assert "thelook::orders" in html
     assert "marketplace_extension_data_dictionary::data-dictionary" in html
     assert "__LINKS_JSON__" not in html
-    # Dense concept map UX: Title Case legend, explore.query, Cross-Concept, no "Concept: " pill prefix
-    for lbl in ("Filtered Measure", "Similar Measure", "Equivalent Measure", "Used in Query", "Cross-Concept"):
+    # Dense grouping map UX: Title Case legend, explore.query, Cross-Grouping, Field DAG (off by default), no "Grouping: " pill prefix
+    for lbl in ("Filtered Measure", "Similar Measure", "Equivalent Measure", "Used in Query", "Cross-Grouping", "Grouping Peer", "Field DAG", "Field Dependencies"):
         assert lbl in html
+    assert "LookML Grouping Map" in html
+    assert "Cross-Concept" not in html
+    assert "Concept Peer" not in html
+    assert 'id="arrow-rest"' in html
+    assert 'id="arrow-active"' in html
+    assert 'new Set(["filtered_measure", "similar_measure", "equivalent_measure", "date_measure", "cross_grouping"])' in html
     assert "explore.query" in html
     assert "Concept: " not in html
     assert "Open Mini-Explore" not in html
