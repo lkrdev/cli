@@ -13,6 +13,7 @@ from lkr.parse.links import (
     DIRECT_LINK_TYPES,
     parse_lookml_to_links,
 )
+from lkr.parse.links_html import render_links_html
 
 runner = CliRunner()
 
@@ -627,5 +628,27 @@ def test_cli_format_html_zero_dependency_output(tmp_path: Path) -> None:
         assert lbl in html
     assert "explore.query" in html
     assert "Concept: " not in html
+    assert "Open Mini-Explore" not in html
+    assert "Open Query" in html
+    assert "zoom-dock" in html
+    assert "zoom-fit" in html
+    assert "mode-user" in html
+    assert "mode-dev" in html
     assert ".edge.active, .edge:hover" in html
+
+    # Optional embed options: base_url, nonce, show_brand
+    parsed = parse_lookml_to_links(path=proj_dir)
+    embedded = render_links_html(
+        parsed,
+        base_url="https://demo.looker.com/",
+        nonce="csp-nonce-123",
+        show_brand=False,
+    )
+    assert '<base href="https://demo.looker.com/" target="_blank" />' in embedded
+    assert '<script nonce="csp-nonce-123">' in embedded
+    assert 'class="brand"' not in embedded
+
+    # Reject non-http(s) base_url schemes
+    unsafe = render_links_html(parsed, base_url="javascript:alert(1)")
+    assert "<base " not in unsafe
 
