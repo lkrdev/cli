@@ -371,6 +371,9 @@ def _build_field(
     enumerations: list[ApiLookmlModelExploreFieldEnumeration] | None = None,
     suggestions: list[str] | None = None,
     sql_case: list[ApiLookmlModelExploreFieldSqlCase] | None = None,
+    sql_distinct_key: str | None = None,
+    required_joins: list[str] | None = None,
+    required_fields: list[str] | None = None,
     filters: list[ApiLookmlModelExploreFieldMeasureFilters] | None = None,
     period_over_period_params: dict[str, object] | None = None,
     default_filter_value: str | None = None,
@@ -556,6 +559,9 @@ def _build_field(
         source_file_path=src_path,
         sql=sql.lstrip(" ") if isinstance(sql, str) else None,
         sql_case=sql_case,
+        sql_distinct_key=sql_distinct_key.lstrip(" ") if isinstance(sql_distinct_key, str) else None,
+        required_joins=list(required_joins) if required_joins else None,
+        required_fields=list(required_fields) if required_fields else None,
         filters=filters,
     )
 
@@ -714,6 +720,9 @@ def _expand_view_for_explore(
                 hidden=hidden,
                 primary_key=primary_key,
                 sql=sql,
+                sql_distinct_key=_fobj.sql_distinct_key,
+                required_joins=list(_fobj.required_joins) if _fobj.required_joins else None,
+                required_fields=list(_fobj.required_fields) if _fobj.required_fields else None,
                 value_format=value_format,
                 value_format_name=value_format_name,
                 synonyms=synonyms,
@@ -2317,9 +2326,11 @@ def _build_explore_from_assembled(
                 outer_only=j_obj.outer_only,
                 relationship=rel,
                 required_joins=j_obj.required_joins,
-                sql_foreign_key=None,
+                sql=j_obj.sql.lstrip(" ") if j_obj.sql else None,
+                sql_foreign_key=j_obj.sql_foreign_key.lstrip(" ") if j_obj.sql_foreign_key else None,
                 sql_on=j_obj.sql_on.lstrip(" ") if j_obj.sql_on else None,
                 sql_table_name=j_obj.sql_table_name,
+                sql_where=j_obj.sql_where.lstrip(" ") if j_obj.sql_where else None,
                 type=j_obj.type,
                 view_label=j_obj.view_label,
                 name=j_name,
@@ -2519,6 +2530,14 @@ def _build_explore_from_assembled(
                 }
             )
 
+    access_filter_pairs = _extract_access_filter_fields(
+        exp_obj.access_filter, base_alias
+    )
+    api_access_filters: list[dict[str, object]] = [
+        {"field": af_f, "user_attribute": af_ua} for af_f, af_ua in access_filter_pairs
+    ]
+    api_access_filter_fields = [af_f for af_f, _ in access_filter_pairs]
+
     return ApiLookmlModelExplore(
         id=f"{model_name}::{explore_name}",
         name=explore_name,
@@ -2529,7 +2548,11 @@ def _build_explore_from_assembled(
         model_name=model_name,
         view_name=base_alias,
         hidden=bool(exp_obj.hidden),
+        sql_always_where=exp_obj.sql_always_where.lstrip(" ") if exp_obj.sql_always_where else None,
         sql_table_name=sql_table_name,
+        explore_sql_table_name=exp_obj.sql_table_name.strip() if exp_obj.sql_table_name else None,
+        access_filters=api_access_filters,
+        access_filter_fields=api_access_filter_fields,
         aliases=all_aliases,
         always_filter=always_filters,
         conditionally_filter=cond_filters,

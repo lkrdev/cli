@@ -332,6 +332,7 @@ $ lkr tools [OPTIONS] COMMAND [ARGS]...
 * `schedule-download-deprecation`: Build a table of users and their...
 * `lookml`: LookML synchronization and deployment tools
 * `agents`: Conversational Analytics and Gemini...
+* `meep`: Multi-Explore Experience Pattern (MEEP)...
 
 ### `lkr tools user-attribute-updater`
 
@@ -610,6 +611,50 @@ $ lkr tools agents card [OPTIONS] {agent_id}
 * `--auth <oauth2|bearer>`: Security scheme  [default: oauth2]
 * `--skills-file <str>`: Local path or Looker project path (with --project-id) to JSON skill(s)
 * `--project-id <str>`: Looker project ID to read --skills-file from
+* `--help`: Show this message and exit.
+
+### `lkr tools meep`
+
+Multi-Explore Experience Pattern (MEEP) single-Explore LookML generator
+
+**Usage**:
+
+```console
+$ lkr tools meep [OPTIONS] COMMAND [ARGS]...
+```
+
+**Options**:
+
+* `--help`: Show this message and exit.
+
+**Commands**:
+
+* `generate`: Compile MEEP-tagged source LookML explores...
+
+#### `lkr tools meep generate`
+
+Compile MEEP-tagged source LookML explores into a single multi-fact `.explore.lkml` file.
+
+**Usage**:
+
+```console
+$ lkr tools meep generate [OPTIONS]
+```
+
+**Options**:
+
+* `-p, --path <path>`: Path to local LookML project directory (source LookML)  [default: .]
+* `-m, --model <str>`: Source LookML model name (auto-detected if only one model exists)
+* `-e, --explore <str>`: Optional subset of source explores to include (repeatable)
+* `--explore-name <str>`: Generated MEEP explore name (default: meep_&lt;model&gt;)
+* `-d, --dialect <bigquery_standard_sql|snowflake|databricks|postgres|alloydb|mssql>`: Target SQL dialect (required unless --dialect-from-connection is set). Need another dialect? Open an issue at https://github.com/lkrdev/cli/issues/new
+* `--dialect-from-connection <str>`: Look up target SQL dialect from a Looker connection name (maps e.g. alloydb -&gt; postgres)
+* `-o, --output <str>`: Output folder or file path (always enforces `.explore.lkml` suffix; writes to stdout if omitted)
+* `--strict`: Fail if any MEEP validation warnings are detected
+* `--check`: CI drift mode: fail if --output differs from freshly generated LookML
+* `--single-line-sql`: Collapse join/dimension SQL+Liquid blocks to one line and trim blank-line Liquid runs in CTEs
+* `--manifest <path>`: Optional manifest.lkml path for offline constant resolution
+* `-C, --constant <str>`: Offline constant override KEY=VALUE (repeatable)
 * `--help`: Show this message and exit.
 
 ## `lkr code-mode`

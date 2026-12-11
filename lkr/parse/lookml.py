@@ -177,6 +177,7 @@ class LookmlFieldProperties(LookmlParserValues):
     label: str | None = None
     order_by_field: str | None = None
     required_fields: _StrList | None = None
+    required_joins: _StrList | None = None
     style: str | None = None
     suggest_dimension: str | None = None
     suggest_explore: str | None = None
@@ -1073,6 +1074,12 @@ xf.assembleModels = function(project, assembleOpts) {{
       updateManifestObj(fObj, activeConsts);
     }}
     if (Array.isArray(project.errors) && !project.errors.length) delete project.errors;
+  }}
+
+  // Normalize leading './' on relative includes (lookml-parser resolves '../' but not './')
+  for (const fObj of Object.values(project.file || {{}})) {{
+    if (Array.isArray(fObj.include)) fObj.include = fObj.include.map(s => typeof s === "string" ? s.replace(/^\\.\\//, "") : s);
+    else if (typeof fObj.include === "string") fObj.include = fObj.include.replace(/^\\.\\//, "");
   }}
 
   return origAssembleModels(project, assembleOpts);

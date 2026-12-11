@@ -10,6 +10,7 @@ from lkr.logger import structured_logger as logger
 from lkr.tools.agents import agents_group
 from lkr.tools.classes import AttributeUpdaterResponse, UserAttributeUpdater
 from lkr.tools.lookml import lookml_group
+from lkr.tools.meep import meep_group
 from lkr.tools.permission_deprecation import schedule_download_deprecation
 
 __all__ = ["group"]
@@ -17,6 +18,7 @@ __all__ = ["group"]
 group = typer.Typer()
 group.add_typer(lookml_group, name="lookml")
 group.add_typer(agents_group, name="agents")
+group.add_typer(meep_group, name="meep")
 
 
 if not logger:
