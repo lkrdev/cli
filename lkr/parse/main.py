@@ -931,6 +931,10 @@ def _fetch_lookml_api_from_looker(
         logger.error(f"SDKError{suffix}: {_err_msg(e)}")
         raise typer.Exit(1) from None
 
+    # ponytail: sequential lookml_model_explore calls; parallelize with ThreadPoolExecutor if full-instance scans are slow
+    if not explore and sys.stderr.isatty():
+        logger.info("Fetching compiled explores from Looker API...")
+
     for m_obj in raw_models:
         m_name = getattr(m_obj, "name", None)
         if not isinstance(m_name, str) or not m_name:
