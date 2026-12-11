@@ -698,3 +698,195 @@ def test_cli_format_html_zero_dependency_output(tmp_path: Path) -> None:
     upper_scheme = render_links_html(parsed, base_url="HTTPS://demo.looker.com")
     assert '<base href="HTTPS://demo.looker.com/" target="_blank" />' in upper_scheme
 
+
+def test_from_looker_and_sdk_enum_unwrapping(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue #231: unwrap SDK Enums in to_primitive(), accept raw SDK JSON, and support --from-looker."""
+    from looker_sdk.error import SDKError
+    from looker_sdk.sdk.api40 import models as sdk_models
+
+    import lkr.parse.main as parse_main
+    from lkr.codemode.type import to_primitive
+
+    visible_dim = sdk_models.LookmlModelExploreField(
+        name="order_items.status",
+        align=sdk_models.Align.left,
+        category=sdk_models.Category.dimension,
+        label="Order Items Status",
+        label_short="Status",
+        type="string",
+        view="order_items",
+        view_label="Order Items",
+        original_view="order_items",
+        scope="order_items",
+        tags=["grouping:Orders:Status"],
+        user_attribute_filter_types=[sdk_models.UserAttributeFilterTypes.string],
+        hidden=False,
+    )
+    hidden_dim = sdk_models.LookmlModelExploreField(
+        name="order_items.internal_id",
+        align=sdk_models.Align.right,
+        category=sdk_models.Category.dimension,
+        label="Internal ID",
+        label_short="Internal ID",
+        type="number",
+        view="order_items",
+        view_label="Order Items",
+        original_view="order_items",
+        scope="order_items",
+        hidden=True,
+    )
+    sdk_exp = sdk_models.LookmlModelExplore(
+        id="thelook::order_items",
+        name="order_items",
+        model_name="thelook",
+        view_name="order_items",
+        project_name="thelook_ecomm",
+        hidden=False,
+        fields=sdk_models.LookmlModelExploreFieldset(
+            dimensions=[visible_dim, hidden_dim]
+        ),
+    )
+    sdk_model = sdk_models.LookmlModel(
+        name="thelook",
+        project_name="thelook_ecomm",
+        explores=[
+            sdk_models.LookmlModelNavExplore(name="order_items", hidden=False),
+            sdk_models.LookmlModelNavExplore(name="secret_exp", hidden=True),
+        ],
+    )
+
+    # 1. to_primitive() unwraps Enum values to plain strings (nested inside lists/dicts too).
+    prim_exp = to_primitive(sdk_exp)
+    assert isinstance(prim_exp, dict)
+    prim_fields = prim_exp["fields"]
+    assert isinstance(prim_fields, dict)
+    prim_dim = prim_fields["dimensions"][0]
+    assert prim_dim["align"] == "left"
+    assert prim_dim["category"] == "dimension"
+    assert prim_dim["user_attribute_filter_types"] == ["string"]
+
+    # 2. Raw to_primitive() SDK payload (with None fields intact) pipes cleanly via --api-json -.
+    piped = runner.invoke(
+        app,
+        ["parse", "lookml-to-links", "--api-json", "-"],
+        input=json.dumps(
+            {
+                "all_lookml_models": [to_primitive(sdk_model)],
+                "lookml_model_explores": {"thelook::order_items": prim_exp},
+            }
+        ),
+    )
+    assert piped.exit_code == 0, piped.output
+    piped_data = json.loads(piped.stdout)
+    assert [e["id"] for e in piped_data["entities"]["explores"]] == ["thelook::order_items"]
+    assert {g["id"] for g in piped_data["entities"]["groupings"]} == {
+        "Orders",
+        "Orders:Status",
+    }
+
+    # 3. --from-looker honors global --dev, --model, --explore, and --exclude-hidden.
+    seen_use_prod: list[bool] = []
+    calls: list[str] = []
+
+    class _FakeSdk:
+        def __init__(self, *, fail: bool = False) -> None:
+            self.fail = fail
+
+        def all_lookml_models(self) -> list[sdk_models.LookmlModel]:
+            calls.append("all_lookml_models")
+            return [sdk_model]
+
+        def lookml_model(self, model: str) -> sdk_models.LookmlModel:
+            calls.append(f"lookml_model:{model}")
+            if self.fail:
+                raise SDKError("Model not found")
+            return sdk_model
+
+        def lookml_model_explore(
+            self, model: str, explore: str
+        ) -> sdk_models.LookmlModelExplore:
+            calls.append(f"lookml_model_explore:{model}::{explore}")
+            if self.fail:
+                raise SDKError("Explore not found")
+            return sdk_exp
+
+    class _FakeAuth:
+        def __init__(self, sdk: _FakeSdk) -> None:
+            self._sdk = sdk
+
+        def get_current_sdk(self, *, prompt_refresh_invalid_token: bool = True) -> _FakeSdk:
+            assert prompt_refresh_invalid_token is True
+            return self._sdk
+
+    def _fake_get_auth(ctx: object, *, fail: bool = False) -> _FakeAuth:
+        obj = getattr(ctx, "obj", {})
+        ctx_lkr = obj.get("ctx_lkr")
+        seen_use_prod.append(bool(getattr(ctx_lkr, "use_production", True)))
+        return _FakeAuth(_FakeSdk(fail=fail))
+
+    monkeypatch.setattr(parse_main, "get_auth", _fake_get_auth)
+    res_dev = runner.invoke(
+        app,
+        [
+            "--dev",
+            "parse",
+            "lookml-to-links",
+            "--from-looker",
+            "--model",
+            "thelook",
+            "--exclude-hidden",
+        ],
+    )
+    assert res_dev.exit_code == 0, res_dev.output
+    assert seen_use_prod == [False]
+    assert calls == ["lookml_model:thelook", "lookml_model_explore:thelook::order_items"]
+    dev_data = json.loads(res_dev.stdout)
+    assert [f["name"] for f in dev_data["entities"]["fields"]] == ["order_items.status"]
+
+    # Direct --model + --explore takes the single-call fast path.
+    calls.clear()
+    res_direct = runner.invoke(
+        app,
+        [
+            "parse",
+            "lookml-to-links",
+            "--from-looker",
+            "--model",
+            "thelook",
+            "--explore",
+            "order_items",
+        ],
+    )
+    assert res_direct.exit_code == 0, res_direct.output
+    assert calls == ["lookml_model_explore:thelook::order_items"]
+
+    # Mutual exclusivity check.
+    res_conflict = runner.invoke(
+        app,
+        ["parse", "lookml-to-links", "--from-looker", "--api-json", "-"],
+    )
+    assert res_conflict.exit_code == 1
+
+    # Concise SDKError handling.
+    monkeypatch.setattr(
+        parse_main, "get_auth", lambda ctx: _fake_get_auth(ctx, fail=True)
+    )
+    with caplog.at_level("ERROR", logger="lkr"):
+        res_err = runner.invoke(
+            app,
+            [
+                "parse",
+                "lookml-to-links",
+                "--from-looker",
+                "--model",
+                "bad",
+                "--explore",
+                "missing",
+            ],
+        )
+    assert res_err.exit_code == 1
+    assert "SDKError (bad::missing): Explore not found" in caplog.text
+
+

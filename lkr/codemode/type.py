@@ -13,6 +13,8 @@ def to_primitive(obj: object) -> object:
     seen: set[int] = set()
 
     def _to_primitive(o: object) -> object:
+        if isinstance(o, enum.Enum):
+            return _to_primitive(o.value)
         if isinstance(o, (str, bytes, int, float, bool, type(None))):
             return o
 
