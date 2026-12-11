@@ -442,6 +442,14 @@ def _parse_grouping_tags(tags: Sequence[str], tag_prefixes: Sequence[str]) -> li
     return out
 
 
+def _strip_none(obj: object) -> object:
+    if isinstance(obj, Mapping):
+        return {k: _strip_none(v) for k, v in obj.items() if v is not None}
+    if isinstance(obj, list):
+        return [_strip_none(x) for x in obj]
+    return obj
+
+
 def build_lookml_links(
     api_result: LookmlToApiResult | Mapping[str, object],
     *,
@@ -462,7 +470,9 @@ def build_lookml_links(
         raise ValueError(f"Unknown link type(s): {sorted(unknown)}. Valid link types: {list(ALL_LINK_TYPES)}")
 
     parsed_api = (
-        api_result if isinstance(api_result, LookmlToApiResult) else LookmlToApiResult.model_validate(api_result)
+        api_result
+        if isinstance(api_result, LookmlToApiResult)
+        else LookmlToApiResult.model_validate(_strip_none(api_result))
     )
     resolved_project_name = project_name or (_resolve_project_name(project) if project is not None else None)
     resolve_view_src = _make_source_resolver(project, "view", LookmlView)

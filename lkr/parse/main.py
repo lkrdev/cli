@@ -878,8 +878,83 @@ def lookml_to_api_command(
     return result
 
 
+def _fetch_lookml_api_from_looker(
+    ctx: typer.Context,
+    *,
+    model: str | None = None,
+    explore: str | None = None,
+    exclude_hidden: bool = False,
+) -> dict[str, object]:
+    from looker_sdk.error import SDKError
+
+    from lkr.codemode.type import to_primitive
+
+    def _err_msg(exc: Exception) -> str:
+        return " ".join(
+            str(getattr(exc, "message", None) or exc or "Request failed").split()
+        )
+
+    def _record_explore(m_name: str, e_name: str, raw_exp: object) -> None:
+        exp_dict = to_primitive(raw_exp)
+        if not isinstance(exp_dict, dict) or (exclude_hidden and exp_dict.get("hidden")):
+            return
+        if exclude_hidden and isinstance(fields := exp_dict.get("fields"), dict):
+            exp_dict["fields"] = {
+                k: [f for f in v if not (isinstance(f, dict) and f.get("hidden"))]
+                if isinstance(v, list)
+                else v
+                for k, v in fields.items()
+            }
+        explores_map[f"{m_name}::{e_name}"] = exp_dict
+
+    try:
+        sdk = get_auth(ctx).get_current_sdk(prompt_refresh_invalid_token=True)
+    except (SDKError, ValueError) as e:
+        logger.error(f"SDKError: {_err_msg(e)}")
+        raise typer.Exit(1) from None
+
+    all_models: list[object] = []
+    explores_map: dict[str, object] = {}
+
+    if model and explore:
+        try:
+            _record_explore(model, explore, sdk.lookml_model_explore(model, explore))
+        except SDKError as e:
+            logger.error(f"SDKError ({model}::{explore}): {_err_msg(e)}")
+            raise typer.Exit(1) from None
+        return {"all_lookml_models": all_models, "lookml_model_explores": explores_map}
+
+    try:
+        raw_models = [sdk.lookml_model(model)] if model else list(sdk.all_lookml_models())
+    except SDKError as e:
+        suffix = f" ({model})" if model else ""
+        logger.error(f"SDKError{suffix}: {_err_msg(e)}")
+        raise typer.Exit(1) from None
+
+    for m_obj in raw_models:
+        m_name = getattr(m_obj, "name", None)
+        if not isinstance(m_name, str) or not m_name:
+            continue
+        all_models.append(to_primitive(m_obj))
+        for nav_exp in getattr(m_obj, "explores", None) or []:
+            e_name = getattr(nav_exp, "name", None)
+            if not isinstance(e_name, str) or not e_name:
+                continue
+            if (explore and e_name != explore) or (
+                exclude_hidden and getattr(nav_exp, "hidden", False)
+            ):
+                continue
+            try:
+                _record_explore(m_name, e_name, sdk.lookml_model_explore(m_name, e_name))
+            except SDKError as e:
+                logger.warning(f"Skipping explore {m_name}::{e_name}: {_err_msg(e)}")
+
+    return {"all_lookml_models": all_models, "lookml_model_explores": explores_map}
+
+
 @group.command(name="lookml-to-links")
 def lookml_to_links_command(
+    ctx: typer.Context,
     path: Annotated[
         Path | None,
         typer.Option("--path", "-p", help="Path to a LookML directory"),
@@ -899,6 +974,13 @@ def lookml_to_links_command(
             help="Path to JSON output from 'lkr parse lookml-to-api' (or '-' for stdin)",
         ),
     ] = None,
+    from_looker: Annotated[
+        bool,
+        typer.Option(
+            "--from-looker",
+            help="Fetch compiled explores directly from the authenticated Looker API (honors global --dev)",
+        ),
+    ] = False,
     model: Annotated[
         str | None,
         typer.Option("--model", "-m", help="Optional LookML model name filter"),
@@ -984,10 +1066,22 @@ def lookml_to_links_command(
         typer.Option("--output", "-o", help="Optional output file path (.json or .html)"),
     ] = None,
 ) -> LookmlLinksResult:
-    """Build Knowledge-Catalog-ready entities and direct links from LookML explores via lookml-to-api."""
+    """Build Knowledge-Catalog-ready entities and direct links from LookML explores via lookml-to-api or the Looker API."""
     prefixes = tuple(tag_prefix) if tag_prefix else DEFAULT_TAG_PREFIXES
     try:
-        if api_json is not None:
+        if from_looker:
+            if api_json is not None or any(x is not None for x in (path, file, lookml)):
+                logger.error(
+                    "Specify only one input source: --from-looker, --api-json, or one of --path, --file, --lookml"
+                )
+                raise typer.Exit(1)
+            api_input: LookmlToApiResult | dict[str, object] = (
+                _fetch_lookml_api_from_looker(
+                    ctx, model=model, explore=explore, exclude_hidden=exclude_hidden
+                )
+            )
+            proj: LookmlProject | None = None
+        elif api_json is not None:
             if any(x is not None for x in (path, file, lookml)):
                 logger.error("Specify either --api-json or one of --path, --file, --lookml")
                 raise typer.Exit(1)
@@ -995,13 +1089,13 @@ def lookml_to_links_command(
                 logger.error(f"API JSON file not found: {api_json}")
                 raise typer.Exit(1)
             try:
-                api_input: LookmlToApiResult | dict[str, object] = json.loads(
+                api_input = json.loads(
                     sys.stdin.read() if api_json == "-" else Path(api_json).read_text(encoding="utf-8")
                 )
             except json.JSONDecodeError as e:
                 logger.error(f"Failed to parse API JSON: {e}")
                 raise typer.Exit(1) from None
-            proj: LookmlProject | None = None
+            proj = None
         else:
             _validate_lookml_args(path, file, lookml, manifest=manifest)
             proj = parse_lookml(

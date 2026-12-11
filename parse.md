@@ -31,13 +31,13 @@ Looker's built-in CI/CD SQL Validator and `spectacles sql` test whether existing
 
 ```bash
 # List all physical tables and columns referenced across explores (offline)
-uvx lkr-dev-cli parse lookml-database-compare --path ./lookml --columns
+uvx "lkr-dev-cli[parse]" parse lookml-database-compare --path ./lookml --columns
 
 # Validate tables and columns against an active Looker connection
-uvx lkr-dev-cli parse lookml-database-compare --path ./lookml --validate-columns
+uvx "lkr-dev-cli[parse]" parse lookml-database-compare --path ./lookml --validate-columns
 
 # Validate offline in CI against a JSON database schema snapshot
-uvx lkr-dev-cli parse lookml-database-compare \
+uvx "lkr-dev-cli[parse]" parse lookml-database-compare \
   --path ./lookml \
   --validate-columns \
   --db-schema-file ./db_schema.json \
@@ -69,7 +69,7 @@ Per-explore compilation errors (`{"model": str, "explore": str, "error": str}`) 
 
 ## Grouping, Glossary, and Measure/Dimension Linking (`lkr parse lookml-to-links`)
 
-`lkr parse lookml-to-links` reuses `lkr parse lookml-to-api` (or consumes its output via `--api-json -`) to build a Knowledge-Catalog-ready `{entities, links}` graph of N-layer tag groupings/glossaries, Looker Explores, Explore `query:` blocks (`turtle_looks`), and explore-scoped fields—emitting relative Looker URLs only (no database entities or DB links).
+`lkr parse lookml-to-links` reuses `lkr parse lookml-to-api` (or pulls compiled explores directly from an authenticated Looker instance via `--from-looker`, or consumes JSON via `--api-json -`) to build a Knowledge-Catalog-ready `{entities, links}` graph of N-layer tag groupings/glossaries, Looker Explores, Explore `query:` blocks (`turtle_looks`), and explore-scoped fields—emitting relative Looker URLs only (no database entities or DB links).
 
 ### Tag Conventions
 
@@ -111,20 +111,29 @@ Each grouping computes a per-explore projection under `entities.groupings[*].exp
 
 ```bash
 # Build Knowledge-Catalog-ready JSON from a local LookML directory
-uvx lkr-dev-cli parse lookml-to-links --path ./lookml --include-data-dictionary -o links.json
+uvx "lkr-dev-cli[parse]" parse lookml-to-links --path ./lookml --include-data-dictionary -o links.json
+
+# Pull compiled explores directly from a live Looker instance (Dev Mode)
+uvx "lkr-dev-cli[parse]" --dev parse lookml-to-links \
+  --from-looker \
+  --model thelook \
+  --exclude-hidden \
+  --include-data-dictionary \
+  --format html \
+  -o grouping_map.html
 
 # Pipe from lkr parse lookml-to-api (or live Looker API JSON)
-uvx lkr-dev-cli parse lookml-to-api --path ./lookml \
-  | uvx lkr-dev-cli parse lookml-to-links --api-json - --no-direct-links
+uvx "lkr-dev-cli[parse]" parse lookml-to-api --path ./lookml \
+  | uvx "lkr-dev-cli[parse]" parse lookml-to-links --api-json - --no-direct-links
 
 # Filter to specific link types and custom tag prefixes
-uvx lkr-dev-cli parse lookml-to-links \
+uvx "lkr-dev-cli[parse]" parse lookml-to-links \
   --path ./lookml \
   --tag-prefix grouping: --tag-prefix domain: \
   --include-link-type filtered_measure --include-link-type similar_measure --include-link-type date_measure
 
 # Render a zero-dependency, scrollable interactive HTML grouping map (L1 expanded; click sub-groupings to expand)
-uvx lkr-dev-cli parse lookml-to-links \
+uvx "lkr-dev-cli[parse]" parse lookml-to-links \
   --path ./lookml \
   --include-data-dictionary \
   --format html \

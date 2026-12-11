@@ -879,7 +879,7 @@ $ lkr parse lookml-to-api [OPTIONS]
 
 ### `lkr parse lookml-to-links`
 
-Build Knowledge-Catalog-ready entities and direct links from LookML explores via lookml-to-api.
+Build Knowledge-Catalog-ready entities and direct links from LookML explores via lookml-to-api or the Looker API.
 
 **Usage**:
 
@@ -893,6 +893,7 @@ $ lkr parse lookml-to-links [OPTIONS]
 * `-f, --file <path>`: Path to a LookML file
 * `-l, --lookml <str>`: Inline LookML string
 * `--api-json <str>`: Path to JSON output from &#x27;lkr parse lookml-to-api&#x27; (or &#x27;-&#x27; for stdin)
+* `--from-looker`: Fetch compiled explores directly from the authenticated Looker API (honors global --dev)
 * `-m, --model <str>`: Optional LookML model name filter
 * `-e, --explore <str>`: Optional LookML explore name filter
 * `--tag-prefix <str>`: Tag prefix for N-layer groupings/glossaries (repeatable; default: grouping:, glossary:, concept:)
