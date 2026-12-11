@@ -5,11 +5,6 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import get_args, get_origin
 
-from looker_sdk.sdk.api40 import models as sdk_models
-from pydantic import BaseModel
-
-import lkr.extended_sdk_methods.classes as ext_classes
-
 _swagger_data: dict[str, object] | None = None
 _ext_definitions_cache: dict[str, dict[str, object]] | None = None
 
@@ -65,6 +60,9 @@ def _get_swagger_data() -> dict[str, object]:
 def _annotation_to_prop(
     ann: object, description: str | None = None
 ) -> dict[str, object]:
+    from looker_sdk.sdk.api40 import models as sdk_models
+    from pydantic import BaseModel
+
     while (args := [a for a in get_args(ann) if a is not type(None)]) and not (
         inspect.isclass(o := get_origin(ann)) and issubclass(o, (Sequence, Mapping))
     ):
@@ -105,6 +103,11 @@ def _get_ext_definitions() -> dict[str, dict[str, object]]:
     global _ext_definitions_cache
     if _ext_definitions_cache is not None:
         return _ext_definitions_cache
+
+    from looker_sdk.sdk.api40 import models as sdk_models
+    from pydantic import BaseModel
+
+    import lkr.extended_sdk_methods.classes as ext_classes
 
     raw_swagger_defs = _get_swagger_data().get("definitions", {})
     swagger_defs = raw_swagger_defs if isinstance(raw_swagger_defs, dict) else {}

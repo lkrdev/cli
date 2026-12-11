@@ -1,9 +1,13 @@
+from __future__ import annotations
+
 from collections.abc import Callable
 from enum import Enum
+from typing import TYPE_CHECKING
 
-from looker_sdk.rtl.auth_token import AccessToken, AuthToken
+if TYPE_CHECKING:
+    from looker_sdk.rtl.auth_token import AccessToken, AuthToken
 
-NewTokenCallback = Callable[[AuthToken | AccessToken], None]
+type NewTokenCallback = Callable[[AuthToken | AccessToken], None]
 
 class LogLevel(str, Enum):
     DEBUG = "DEBUG"

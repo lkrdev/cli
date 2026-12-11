@@ -1,8 +1,21 @@
+from __future__ import annotations
+
+import importlib
 import os
 import sys
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
+import typer.core
+import typer.main
+
+if TYPE_CHECKING:
+    from typer import _click
+else:
+    try:
+        from typer import _click
+    except ImportError:  # typer < 0.24 uses external click
+        import click as _click
 
 if os.name == "nt":
     for _stream in (sys.stdout, sys.stderr):
@@ -11,61 +24,100 @@ if os.name == "nt":
         ).lower() not in ("utf-8", "utf8"):
             _stream.reconfigure(encoding="utf-8", errors="replace")
 
-from lkr.auth.main import group as auth_group
-from lkr.classes import LkrCtxObj
 from lkr.custom_types import LogLevel
-from lkr.logger import logger
-from lkr.schema.main import group as schema_group
+
+# (module.attr, static help for top-level --help, optional extra flag)
+_LAZY_GROUPS: dict[str, tuple[str, str, bool]] = {
+    "auth": ("lkr.auth.main.group", "Authentication commands for LookML Repository", False),
+    "schema": (
+        "lkr.schema.main.group",
+        "Generate and validate strongly-typed Looker Explore query schemas",
+        False,
+    ),
+    "mcp": (
+        "lkr.mcp.main.group",
+        "Run the Looker schema & query MCP server (stdio or streamable-http)",
+        True,
+    ),
+    "observability": ("lkr.observability.main.group", "", True),
+    "tools": ("lkr.tools.main.group", "", True),
+    "code-mode": (
+        "lkr.codemode.main.group",
+        "Discover Looker SDK methods/types offline and run Python code in a Monty sandbox",
+        True,
+    ),
+    "parse": ("lkr.parse.main.group", "Parse SQL and LookML into structured components", True),
+}
+
+
+def _missing_extra_command(group_name: str, err: ModuleNotFoundError) -> _click.Command:
+    def _fallback() -> None:
+        from lkr.logger import logger
+
+        logger.error(
+            f"{group_name} tools (dependencies not available, try installing optional dependencies: lkr-dev-cli\\[{group_name}])"
+        )
+        logger.error(err)
+        raise typer.Exit(1)
+
+    return typer.core.TyperCommand(
+        name=group_name,
+        callback=_fallback,
+        add_help_option=False,
+        context_settings={
+            "allow_extra_args": True,
+            "ignore_unknown_options": True,
+        },
+    )
+
+
+class LazyTyperGroup(typer.core.TyperGroup):
+    """Defer importing subcommand groups until dispatched (or docs generation)."""
+
+    _formatting_help: bool = False
+
+    def list_commands(self, ctx: _click.Context) -> list[str]:
+        return list(dict.fromkeys([*self.commands.keys(), *_LAZY_GROUPS.keys()]))
+
+    def format_help(self, ctx: _click.Context, formatter: _click.HelpFormatter) -> None:
+        self._formatting_help = True
+        try:
+            super().format_help(ctx, formatter)
+        finally:
+            self._formatting_help = False
+
+    def get_command(self, ctx: _click.Context, cmd_name: str) -> _click.Command | None:
+        if cmd_name in self.commands:
+            return self.commands[cmd_name]
+        spec = _LAZY_GROUPS.get(cmd_name)
+        if spec is None:
+            return None
+        import_path, help_text, is_optional = spec
+        if self._formatting_help:
+            return typer.core.TyperCommand(name=cmd_name, help=help_text or None)
+        module_path, attr = import_path.rsplit(".", 1)
+        try:
+            sub = getattr(importlib.import_module(module_path), attr)
+        except ModuleNotFoundError as err:
+            if not is_optional:
+                raise
+            cmd: _click.Command = _missing_extra_command(cmd_name, err)
+        else:
+            cmd = typer.main.get_group(sub)
+            cmd.name = cmd_name
+        self.commands[cmd_name] = cmd
+        return cmd
+
 
 app = typer.Typer(
     name="lkr",
     help="A CLI for Looker with helpful tools",
     add_completion=True,
     no_args_is_help=True,
+    cls=LazyTyperGroup,
 )
 
-app.add_typer(auth_group, name="auth")
-app.add_typer(schema_group, name="schema")
-
 IMPORT_ERROR = None
-
-
-def add_optional_typer_group(
-    app: typer.Typer,
-    import_path: str,
-    group_name: str,
-    extra_message: str | None = None,
-) -> None:
-    try:
-        module_path, attr = import_path.rsplit(".", 1)
-        mod = __import__(module_path, fromlist=[attr])
-        group = getattr(mod, attr)
-        app.add_typer(group, name=group_name)
-    except ModuleNotFoundError as import_error:
-        err = import_error
-
-        @app.command(
-            name=group_name,
-            add_help_option=False,
-            context_settings={
-                "allow_extra_args": True,
-                "ignore_unknown_options": True,
-            },
-        )
-        def fallback() -> None:
-            msg = f"{group_name} tools (dependencies not available, try installing optional dependencies: lkr-dev-cli\\[{group_name}])"
-            if extra_message:
-                msg += f" {extra_message}"
-            logger.error(msg)
-            logger.error(err)
-            raise typer.Exit(1)
-
-
-add_optional_typer_group(app, "lkr.mcp.main.group", "mcp")
-add_optional_typer_group(app, "lkr.observability.main.group", "observability")
-add_optional_typer_group(app, "lkr.tools.main.group", "tools")
-add_optional_typer_group(app, "lkr.codemode.main.group", "code-mode")
-add_optional_typer_group(app, "lkr.parse.main.group", "parse")
 
 
 def version_callback(value: bool) -> None:
@@ -113,6 +165,9 @@ def callback(
         ),
     ] = None,
 ) -> None:
+    from lkr.classes import LkrCtxObj
+    from lkr.logger import logger
+
     if client_id:
         os.environ["LOOKERSDK_CLIENT_ID"] = client_id
         logger.debug("Set LOOKERSDK_CLIENT_ID from command line")

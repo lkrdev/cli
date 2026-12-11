@@ -166,6 +166,7 @@ $ lkr schema generate [OPTIONS]
 * `-m, --model <str>`: LookML model name  [required]
 * `-e, --explore <str>`: LookML explore name  [required]
 * `-f, --explore-file <path>`: Path to a local lookml_model_explore JSON file (e.g. tmp/order_items.json)
+* `--compact`: Emit minified query-authoring projection (model, view, fields, filters, sorts, limit) instead of full JSON Schema
 * `-o, --output <path>`: Optional file path to write the generated JSON schema
 * `--help`: Show this message and exit.
 
