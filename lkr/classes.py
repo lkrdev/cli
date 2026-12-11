@@ -1,32 +1,46 @@
+from __future__ import annotations
+
 import os
+from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, Field
 
-
-class LookerApiKey(BaseModel):
-    client_id: str = Field(..., min_length=1)
-    client_secret: str = Field(..., min_length=1)
-    base_url: str = Field(..., min_length=1)
+@dataclass
+class LookerApiKey:
+    client_id: str
+    client_secret: str
+    base_url: str
     verify_ssl: bool = True
 
+    def __post_init__(self) -> None:
+        for field_name in ("client_id", "client_secret", "base_url"):
+            val = getattr(self, field_name)
+            if not isinstance(val, str) or not val:
+                raise ValueError(f"{field_name} must be a non-empty string")
+
     @classmethod
-    def from_env(cls) -> "LookerApiKey | None":
-        try:
-            verify_ssl_str = os.environ.get("LOOKERSDK_VERIFY_SSL", "true").lower()
-            verify_ssl = verify_ssl_str not in ("false", "0", "f")
-            return cls(
-                client_id=os.environ.get("LOOKERSDK_CLIENT_ID"),  # type: ignore
-                client_secret=os.environ.get("LOOKERSDK_CLIENT_SECRET"),  # type: ignore
-                base_url=os.environ.get("LOOKERSDK_BASE_URL"),  # type: ignore
-                verify_ssl=verify_ssl,
-            )
-        except Exception:  # noqa: BLE001
+    def from_env(cls) -> LookerApiKey | None:
+        client_id = os.environ.get("LOOKERSDK_CLIENT_ID")
+        client_secret = os.environ.get("LOOKERSDK_CLIENT_SECRET")
+        base_url = os.environ.get("LOOKERSDK_BASE_URL")
+        if not (client_id and client_secret and base_url):
             return None
+        verify_ssl = os.environ.get("LOOKERSDK_VERIFY_SSL", "true").lower() not in (
+            "false",
+            "0",
+            "f",
+        )
+        return cls(
+            client_id=client_id,
+            client_secret=client_secret,
+            base_url=base_url,
+            verify_ssl=verify_ssl,
+        )
 
 
-class LkrCtxObj(BaseModel):
-    api_key: LookerApiKey | None
+@dataclass
+class LkrCtxObj:
+    api_key: LookerApiKey | None = None
     force_oauth: bool = False
     use_production: bool = True
     oauth_account: str | None = None
@@ -38,11 +52,7 @@ class LkrCtxObj(BaseModel):
             return "oauth"
         return "api_key" if self.api_key else "oauth"
 
-    def __init__(
-        self, api_key: LookerApiKey | None = None, *args: object, **kwargs: object
-    ) -> None:
-        super().__init__(*args, api_key=api_key, **kwargs)
+    def __post_init__(self) -> None:
         self.api_key = self.api_key or LookerApiKey.from_env()
         if not self.base_url and self.api_key:
             self.base_url = self.api_key.base_url
-

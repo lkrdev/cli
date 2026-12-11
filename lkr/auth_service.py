@@ -83,7 +83,7 @@ def get_auth(
     if lkr_ctx.use_sdk == "api_key" and lkr_ctx.api_key:
         if (sql_auth := SqlLiteAuth(lkr_ctx))._get_access_token_auth():
             return sql_auth
-        logger.info("Using API key authentication")
+        logger.debug("Using API key authentication")
         return ApiKeyAuth(lkr_ctx.api_key, use_production=lkr_ctx.use_production)
     return SqlLiteAuth(lkr_ctx)
 

@@ -2200,6 +2200,272 @@ def test_schema_eval_harness_cli_thresholds_and_runner_cmd(tmp_path: Path) -> No
     assert r_data["cases"][1]["runner"]["errors"]
 
 
+def test_schema_generate_compact_projection(tmp_path: Path) -> None:
+    """Issue #225: --compact emits minified query-authoring projection."""
+    explore: dict[str, object] = {
+        "fields": {
+            "dimensions": [
+                {"name": "order_items.status", "type": "string", "hidden": False},
+                {"name": "order_items.sale_price", "type": "number", "hidden": False},
+                {"name": "order_items.created_date", "type": "date_date", "hidden": False},
+                {"name": "order_items.is_returned", "type": "yesno", "hidden": False},
+                {"name": "order_items.secret_id", "type": "number", "hidden": True},
+            ],
+            "measures": [
+                {"name": "order_items.total_sale_price", "type": "sum", "hidden": False},
+            ],
+            "filters": [
+                {"name": "order_items.brand_filter", "type": "string", "hidden": False},
+            ],
+            "parameters": [
+                {
+                    "name": "order_items.metric_param",
+                    "type": "unquoted",
+                    "parameter": True,
+                    "has_allowed_values": True,
+                    "enumerations": [
+                        {"label": "Rev", "value": "rev"},
+                        {"label": "Cnt", "value": "cnt"},
+                    ],
+                },
+                {
+                    "name": "order_items.empty_enum_param",
+                    "type": "unquoted",
+                    "parameter": True,
+                    "has_allowed_values": True,
+                },
+            ],
+        }
+    }
+    compact = _schema.build_compact_explore_schema("thelook", "order_items", explore)
+    assert set(compact.keys()) == {"model", "view", "fields", "filters", "sorts", "limit"}
+    assert compact["model"] == "thelook"
+    assert compact["view"] == "order_items"
+    fields = cast("list[str]", compact["fields"])
+    assert "order_items.status" in fields
+    assert "order_items.total_sale_price" in fields
+    assert "order_items.secret_id" not in fields
+    assert "order_items.brand_filter" not in fields
+    filters = cast("dict[str, object]", compact["filters"])
+    assert filters["order_items.status"] == "string"
+    assert filters["order_items.sale_price"] == "number"
+    assert filters["order_items.created_date"] == "datetime"
+    assert filters["order_items.is_returned"] == "boolean"
+    assert filters["order_items.metric_param"] == {"enum": ["rev", "cnt"]}
+    assert filters["order_items.empty_enum_param"] == {"enum": []}
+
+    wrapped_path = tmp_path / "wrapped_explore.json"
+    wrapped_path.write_text(
+        json.dumps({"lookml_model_explores": {"thelook::order_items": explore}}),
+        encoding="utf-8",
+    )
+    full_res = runner.invoke(
+        app,
+        ["schema", "generate", "-m", "thelook", "-e", "order_items", "-f", str(wrapped_path)],
+    )
+    compact_res = runner.invoke(
+        app,
+        [
+            "schema",
+            "generate",
+            "-m",
+            "thelook",
+            "-e",
+            "order_items",
+            "-f",
+            str(wrapped_path),
+            "--compact",
+        ],
+    )
+    assert full_res.exit_code == 0, full_res.output
+    assert compact_res.exit_code == 0, compact_res.output
+    raw_compact = compact_res.stdout.strip()
+    assert "\n" not in raw_compact
+    assert json.loads(raw_compact) == compact
+    assert len(raw_compact) < len(full_res.stdout) * 0.25
+
+
+def test_schema_context_api_fallback_and_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #226: context falls back to Looker API outside a LookML repo and fails loudly when empty."""
+    import types
+
+    from looker_sdk.error import SDKError
+
+    import lkr.schema.kc as kc_mod
+    import lkr.schema.main as schema_main
+
+    class _FakeSdk:
+        def __init__(self, *, fail: bool = False) -> None:
+            self.fail = fail
+
+        def lookml_model(self, model: str) -> object:
+            if self.fail:
+                raise SDKError("Not found")
+            return types.SimpleNamespace(
+                name=model,
+                explores=[
+                    types.SimpleNamespace(name="order_items", hidden=False),
+                    types.SimpleNamespace(name="hidden_explore", hidden=True),
+                ],
+            )
+
+        def lookml_model_explore(self, model: str, explore: str) -> dict[str, object]:
+            return {
+                "model_name": model,
+                "name": explore,
+                "label": "Order Items",
+                **MOCK_EXPLORE,
+            }
+
+    empty_dir = tmp_path / "no_lookml"
+    empty_dir.mkdir()
+    monkeypatch.chdir(empty_dir)
+
+    # 1. Outside a LookML repo (no --path), falls back to Looker API and skips hidden explores.
+    monkeypatch.setattr(schema_main, "_get_sdk", lambda _ctx: _FakeSdk())
+    ok_res = runner.invoke(app, ["schema", "context", "--model", "thelook"])
+    assert ok_res.exit_code == 0, ok_res.output
+    data = json.loads(ok_res.stdout)
+    assert "order_items" in data["explores"]
+    assert "hidden_explore" not in data["explores"]
+
+    # 2. Explicit --path with no explores fails explicitly without calling SDK or KC.
+    kc_called = False
+
+    def _fail_kc(*_args: object, **_kwargs: object) -> list[object]:
+        nonlocal kc_called
+        kc_called = True
+        raise AssertionError("KC should not be queried when no explores are found")
+
+    monkeypatch.setattr(kc_mod, "search_kc_entries", _fail_kc)
+    bad_path_res = runner.invoke(
+        app,
+        [
+            "schema",
+            "context",
+            "--model",
+            "thelook",
+            "--path",
+            str(empty_dir),
+            "--kc-project",
+            "demo-proj",
+        ],
+    )
+    assert bad_path_res.exit_code == 1
+    assert not kc_called
+
+    # 3. Outside a LookML repo AND API fails -> explicit non-zero exit (no silent explores: {}), KC skipped.
+    monkeypatch.setattr(schema_main, "_get_sdk", lambda _ctx: _FakeSdk(fail=True))
+    api_fail_res = runner.invoke(
+        app,
+        ["schema", "context", "--model", "missing_model", "--kc-project", "demo-proj"],
+    )
+    assert api_fail_res.exit_code == 1
+    assert not kc_called
+    assert "explores" not in api_fail_res.stdout
+
+
+def test_schema_generate_concise_sdk_error_and_quiet_auth(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue #228: concise 404 in schema generate and no INFO log on stderr for API key auth."""
+    import os
+    import subprocess
+    import sys
+
+    from looker_sdk.error import SDKError
+
+    import lkr.schema.main as schema_main
+
+    class _ErrorSdk:
+        def lookml_model_explore(self, _model: str, _explore: str) -> object:
+            raise SDKError("Not found")
+
+    monkeypatch.setattr(schema_main, "_get_sdk", lambda _ctx: _ErrorSdk())
+    with caplog.at_level("ERROR", logger="lkr"):
+        err_res = runner.invoke(
+            app, ["schema", "generate", "-m", "bad_model", "-e", "bad_explore"]
+        )
+    assert err_res.exit_code == 1
+    assert "SDKError (bad_model::bad_explore): Not found" in caplog.text
+    assert "Traceback (most recent call last)" not in err_res.output
+
+    # Verify API key auth does not emit INFO noise to stderr at default log level.
+    env = {
+        **os.environ,
+        "LOOKERSDK_BASE_URL": "https://example.looker.com",
+        "LOOKERSDK_CLIENT_ID": "cid",
+        "LOOKERSDK_CLIENT_SECRET": "csecret",
+    }
+    env.pop("LOG_LEVEL", None)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from lkr.auth_service import get_auth; from lkr.classes import LkrCtxObj; get_auth(LkrCtxObj(force_oauth=False))",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Using API key authentication" not in proc.stderr
+    assert proc.stderr == ""
+
+
+def test_cli_lazy_imports_lightweight_commands(tmp_path: Path) -> None:
+    """Issue #227: lkr --help and schema validate --schema-file avoid importing heavy modules."""
+    import subprocess
+    import sys
+
+    schema_file = tmp_path / "schema.json"
+    schema_file.write_text(
+        json.dumps(build_explore_query_schema("thelook", "order_items", MOCK_EXPLORE)),
+        encoding="utf-8",
+    )
+    query_json = json.dumps(
+        {"model": "thelook", "view": "order_items", "fields": ["order_items.status"]}
+    )
+
+    help_check = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json, sys; from typer.testing import CliRunner; from lkr.main import app; "
+                "r = CliRunner().invoke(app, ['--help']); assert r.exit_code == 0, r.output; "
+                "heavy = [m for m in ('looker_sdk','pydantic','structlog','mcp','fastapi','selenium','sqlglot') if m in sys.modules]; "
+                "print(json.dumps(heavy))"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(help_check.stdout) == []
+
+    val_check = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json, sys; from typer.testing import CliRunner; from lkr.main import app; "
+                f"r = CliRunner().invoke(app, ['schema', 'validate', '--schema-file', {str(schema_file)!r}, '--query', {query_json!r}]); "
+                "assert r.exit_code == 0, r.output; "
+                "heavy = [m for m in ('looker_sdk','pydantic','structlog','rich','mcp','fastapi','selenium','sqlglot') if m in sys.modules]; "
+                "print(json.dumps(heavy))"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(val_check.stdout) == []
+
+
+
 
 
 

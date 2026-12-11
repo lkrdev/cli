@@ -1,22 +1,18 @@
+from __future__ import annotations
+
 import json
 from pathlib import Path
-from typing import Annotated, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import typer
-from looker_sdk.sdk.api40.methods import Looker40SDK
 
-from lkr.auth_service import get_auth
-from lkr.classes import LkrCtxObj
 from lkr.logger import logger
-from lkr.schema.builder import build_explore_query_schema, build_schema_context
-from lkr.schema.eval import format_eval_report, load_eval_cases, run_schema_eval
-from lkr.schema.kc import KcEntry, load_kc_entries, search_kc_entries
-from lkr.schema.validator import (
-    ValidationResult,
-    validate_batch_queries,
-    validate_merge_query,
-    validate_query,
-)
+
+if TYPE_CHECKING:
+    from looker_sdk.sdk.api40.methods import Looker40SDK
+
+    from lkr.schema.kc import KcEntry
+    from lkr.schema.validator import ValidationResult
 
 __all__ = [
     "context_command",
@@ -34,12 +30,20 @@ group = typer.Typer(
 
 
 def _get_sdk(ctx: typer.Context) -> Looker40SDK:
+    from lkr.auth_service import get_auth
+    from lkr.classes import LkrCtxObj
+
     ctx_lkr = (
         ctx.obj.get("ctx_lkr")
         if (ctx and ctx.obj and "ctx_lkr" in ctx.obj)
         else LkrCtxObj(force_oauth=False)
     )
     return get_auth(ctx_lkr).get_current_sdk(prompt_refresh_invalid_token=True)
+
+
+def _format_sdk_error(e: Exception) -> str:
+    msg = getattr(e, "message", None) or str(e) or "Request failed"
+    return " ".join(str(msg).split())
 
 
 def _load_explore_data(
@@ -55,17 +59,50 @@ def _load_explore_data(
             )
         except FileNotFoundError:
             logger.error(f"Explore file not found: {explore_file}")
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
         except json.JSONDecodeError as e:
             logger.error(f"Invalid JSON in explore file {explore_file}: {e}")
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
+
+    from looker_sdk.error import SDKError
 
     from lkr.codemode.type import to_primitive
 
-    return cast(
-        dict[str, object],
-        to_primitive(_get_sdk(ctx).lookml_model_explore(model, explore)),
-    )
+    try:
+        raw_explore = _get_sdk(ctx).lookml_model_explore(model, explore)
+    except SDKError as e:
+        logger.error(f"SDKError ({model}::{explore}): {_format_sdk_error(e)}")
+        raise typer.Exit(1) from None
+    return cast(dict[str, object], to_primitive(raw_explore))
+
+
+def _load_model_explores_via_api(
+    ctx: typer.Context,
+    model: str,
+) -> dict[str, object]:
+    from looker_sdk.error import SDKError
+
+    from lkr.codemode.type import to_primitive
+
+    try:
+        sdk = _get_sdk(ctx)
+        model_obj = sdk.lookml_model(model)
+    except (SDKError, ValueError) as e:
+        logger.error(f"SDKError ({model}): {_format_sdk_error(e)}")
+        raise typer.Exit(1) from None
+
+    explores_map: dict[str, object] = {}
+    for exp_summary in getattr(model_obj, "explores", None) or []:
+        exp_name = getattr(exp_summary, "name", None)
+        if not isinstance(exp_name, str) or not exp_name or getattr(exp_summary, "hidden", False):
+            continue
+        try:
+            raw_exp = sdk.lookml_model_explore(model, exp_name)
+        except SDKError as e:
+            logger.warning(f"Skipping explore {model}::{exp_name}: {_format_sdk_error(e)}")
+            continue
+        explores_map[f"{model}::{exp_name}"] = to_primitive(raw_exp)
+    return {"lookml_model_explores": explores_map}
 
 
 @group.command(name="generate")
@@ -87,6 +124,13 @@ def generate_command(
             help="Path to a local lookml_model_explore JSON file (e.g. tmp/order_items.json)",
         ),
     ] = None,
+    compact: Annotated[
+        bool,
+        typer.Option(
+            "--compact",
+            help="Emit minified query-authoring projection (model, view, fields, filters, sorts, limit) instead of full JSON Schema",
+        ),
+    ] = False,
     output: Annotated[
         Path | None,
         typer.Option(
@@ -97,9 +141,21 @@ def generate_command(
     ] = None,
 ) -> None:
     """Generate a strongly-typed run_inline_query JSON Schema for --model and --explore."""
+    from lkr.schema.builder import (
+        build_compact_explore_schema,
+        build_explore_query_schema,
+    )
+
     explore_data = _load_explore_data(ctx, model, explore, explore_file)
-    formatted = json.dumps(
-        build_explore_query_schema(model, explore, explore_data), indent=2
+    formatted = (
+        json.dumps(
+            build_compact_explore_schema(model, explore, explore_data),
+            separators=(",", ":"),
+        )
+        if compact
+        else json.dumps(
+            build_explore_query_schema(model, explore, explore_data), indent=2
+        )
     )
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -158,6 +214,13 @@ def validate_command(
     ] = None,
 ) -> None:
     """Validate a query (--query or --query-file) against an Explore schema."""
+    from lkr.schema.validator import (
+        ValidationResult,
+        validate_batch_queries,
+        validate_merge_query,
+        validate_query,
+    )
+
     if bool(query) == bool(query_file):
         logger.error("Specify exactly one of --query or --query-file")
         raise typer.Exit(1)
@@ -252,6 +315,8 @@ def validate_command(
                 ):
                     schema_cache[key] = f"$.body.view: unknown explore '{rexp}' in model '{rm}'"
                 else:
+                    from lkr.schema.builder import build_explore_query_schema
+
                     schema_cache[key] = build_explore_query_schema(rm, rexp, edata)
             sc = schema_cache[key]
             if isinstance(sc, str):
@@ -348,9 +413,53 @@ def context_command(
     ] = None,
 ) -> None:
     """Prune LookML Explores and fields into a compact local BM25 context catalog."""
+    from lkr.schema.builder import build_schema_context
+    from lkr.schema.kc import load_kc_entries, search_kc_entries
+
     if kc_file is not None and kc_project is not None:
         logger.error("Cannot specify both --kc-file and --kc-project")
         raise typer.Exit(1)
+
+    if explore_file is not None:
+        explores_data = _load_explore_data(ctx, model, "", explore_file)
+    else:
+        repo_dir = path if path is not None else Path(".")
+        try:
+            from lkr.parse.lookml_to_api import parse_lookml_to_api
+        except ModuleNotFoundError:
+            if path is not None:
+                logger.error(
+                    "Local LookML parsing requires optional dependencies: lkr-dev-cli[parse]"
+                )
+                raise typer.Exit(1) from None
+            explores_data = {}
+        else:
+            explores_data = parse_lookml_to_api(
+                repo_dir, model=model, exclude_hidden=True
+            ).model_dump(exclude_none=True)
+        has_local = bool(
+            isinstance(lme := explores_data.get("lookml_model_explores"), dict) and lme
+        )
+        if not has_local:
+            if path is not None:
+                logger.error(f"No explores found for model '{model}' in {path}.")
+                raise typer.Exit(1)
+            try:
+                explores_data = _load_model_explores_via_api(ctx, model)
+            except typer.Exit:
+                logger.error(
+                    f"No local LookML explores found for model '{model}' and Looker API fallback failed. "
+                    "Pass --path <lookml_dir>, --explore-file <json>, or configure Looker auth."
+                )
+                raise typer.Exit(1) from None
+            if not (
+                isinstance(api_lme := explores_data.get("lookml_model_explores"), dict)
+                and api_lme
+            ):
+                logger.error(
+                    f"No visible explores found for model '{model}' via Looker API."
+                )
+                raise typer.Exit(1)
 
     kc_entries: list[KcEntry] | None = None
     if kc_file is not None:
@@ -358,7 +467,7 @@ def context_command(
             kc_entries = load_kc_entries(kc_file)
         except (OSError, json.JSONDecodeError) as e:
             logger.error(f"Failed to load KC file {kc_file}: {e}")
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
     elif kc_project is not None:
         try:
             kc_entries = search_kc_entries(
@@ -370,17 +479,8 @@ def context_command(
             )
         except (RuntimeError, ValueError) as e:
             logger.error(str(e))
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
 
-    if explore_file is not None:
-        explores_data = _load_explore_data(ctx, model, "", explore_file)
-    else:
-        from lkr.parse.lookml_to_api import parse_lookml_to_api
-
-        repo_dir = path if path is not None else Path(".")
-        explores_data = parse_lookml_to_api(
-            repo_dir, model=model, exclude_hidden=True
-        ).model_dump(exclude_none=True)
     catalog = build_schema_context(
         model,
         explores_data,
@@ -463,6 +563,9 @@ def eval_command(
     ] = "text",
 ) -> None:
     """Evaluate offline NL-to-Explore/field retrieval quality against golden cases."""
+    from lkr.schema.eval import format_eval_report, load_eval_cases, run_schema_eval
+    from lkr.schema.kc import load_kc_entries
+
     try:
         eval_cases = load_eval_cases(cases)
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as e:

@@ -55,6 +55,10 @@ String matching honors the model's `case_sensitive` setting and database dialect
 - **Grouping by `case:` / tier bucket dimensions:**
   - **Do not copy parenthetical bucket descriptions into `filters`**: When a prompt lists the bucket labels of a `GROUP BY` dimension (e.g., *"Active (<30d), Warm (30-90d), At-Risk (91-180d), Churned (>180d)"*), include the dimension in `fields` without filtering it by that comma-separated description list.
   - **Subset-scoped `case:` dimensions (`returns NULL for ...`)**: When grouping solely by a cohort-scoped `case:` dimension whose `description:` states it returns `NULL` outside a qualifying cohort (e.g., `"(returns NULL for shoppers with fewer than 3 items)"`), add `"<view.field>": "-NULL"` in `filters` so the non-qualifying `NULL` bucket is excluded (unless the query also groups by a broader all-users loyalty ladder that includes `0`/`1`-order tiers).
+- **Query-time string-filter grounding (`get_field_value_suggestions`):**
+  - Call `get_field_value_suggestions` (exposed directly as a lightweight query-time tool on Looker-managed `/mcp`) before filtering a `type: string` dimension whenever exact casing or literal values are not already confirmed—prefer it over curation-time profiling (`looker-field-profiler`), which runs up to `limit=5000` SQL queries.
+  - Skip `get_field_value_suggestions` on fields marked `suggestable: no` (emails, SKUs, free text, high-cardinality IDs).
+  - If suggestions are empty or unavailable, fall back to substring matching (`"%term%"`) or a small `GROUP BY` check (`limit: 20`).
 
 ### 2. Dates and times (`dimension_group` timeframes & `type: date*`)
 

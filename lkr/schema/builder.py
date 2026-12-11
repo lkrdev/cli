@@ -2,7 +2,6 @@ import copy
 import re
 from collections.abc import Sequence
 
-from lkr.codemode.type import _get_swagger_data
 from lkr.schema.dynamic_fields import build_dynamic_fields_schema
 from lkr.schema.fields import (
     VisibleExploreFields,
@@ -16,8 +15,68 @@ from lkr.schema.fields import (
 from lkr.schema.filter_expressions import (
     FILTER_EXPRESSION_DEFS,
     build_filters_schema,
+    classify_filter_expression_ref,
+    extract_enum_values,
 )
 from lkr.schema.kc import KcEntry, rerank_explores_with_kc
+
+_COMPACT_FILTER_TYPES: dict[str, str] = {
+    "#/$defs/StringFilterExpression": "string",
+    "#/$defs/DateTimeFilterExpression": "datetime",
+    "#/$defs/NumberFilterExpression": "number",
+    "#/$defs/BooleanFilterExpression": "boolean",
+    "#/$defs/LocationFilterExpression": "location",
+}
+
+
+def _unwrap_explore_data(
+    model: str, explore: str, explore_data: dict[str, object]
+) -> dict[str, object]:
+    if isinstance(m := explore_data.get("lookml_model_explores"), dict):
+        v = m.get(f"{model}::{explore}")
+        cand = v if v is not None else next(iter(m.values()), {})
+        return cand if isinstance(cand, dict) else {}
+    return explore_data
+
+
+def build_compact_explore_schema(
+    model: str,
+    explore: str,
+    explore_data: dict[str, object],
+) -> dict[str, object]:
+    """Build a minimal query-authoring projection for `<model> <explore>`."""
+    visible = extract_visible_explore_fields(
+        _unwrap_explore_data(model, explore, explore_data)
+    )
+    filters_map: dict[str, object] = {}
+    for is_param, items in (
+        (False, visible.dimensions + visible.measures + visible.filters),
+        (True, visible.parameters),
+    ):
+        for f in items:
+            name = str(f["name"])
+            allowed = extract_enum_values(f)
+            if (is_param or bool(f.get("parameter"))) and (
+                f.get("has_allowed_values") or allowed
+            ):
+                filters_map[name] = {"enum": allowed or []}
+                continue
+            short_type = _COMPACT_FILTER_TYPES.get(
+                classify_filter_expression_ref(f), "string"
+            )
+            filters_map[name] = (
+                {"type": short_type, "enum": allowed}
+                if allowed and short_type != "boolean"
+                else short_type
+            )
+    return {
+        "model": model,
+        "view": explore,
+        "fields": visible.selectable_field_names,
+        "filters": filters_map,
+        "sorts": "<field> [asc|desc] [pivot_idx] | __UNSORTED__",
+        "limit": "500",
+    }
 
 
 def build_query_body_schema(
@@ -27,11 +86,9 @@ def build_query_body_schema(
     base_query_def: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Build the strongly-typed `body` (`WriteQuery`) object schema for `<model> <explore>`."""
-    if isinstance(m := explore_data.get("lookml_model_explores"), dict):
-        v = m.get(f"{model}::{explore}")
-        cand = v if v is not None else next(iter(m.values()), {})
-        explore_data = cand if isinstance(cand, dict) else {}
-    visible = extract_visible_explore_fields(explore_data)
+    visible = extract_visible_explore_fields(
+        _unwrap_explore_data(model, explore, explore_data)
+    )
     dim_names = visible.dimension_names
     measure_names = visible.measure_names
 
@@ -91,7 +148,11 @@ def build_explore_query_schema(
     swagger_data: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Rewrite `run_inline_query` into a strongly typed JSON Schema for `<model> <explore>`."""
-    swagger = swagger_data if swagger_data is not None else _get_swagger_data()
+    if swagger_data is None:
+        from lkr.codemode.type import _get_swagger_data
+
+        swagger_data = _get_swagger_data()
+    swagger = swagger_data
     paths_val = swagger.get("paths")
     run_path = (
         paths_val.get("/queries/run/{result_format}")

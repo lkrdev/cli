@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import copy
 import functools
 import importlib
@@ -5,11 +7,10 @@ import json
 import re
 import types
 from dataclasses import dataclass, field
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
-from looker_sdk.rtl import transport
-
-from lkr.schema.builder import build_explore_query_schema, normalize_explores_map
+if TYPE_CHECKING:
+    from looker_sdk.rtl import transport
 
 # ponytail: pure-Python stdlib fallback when Linux _schema_rs.so isn't loadable (Windows/macOS/ARM);
 # single-core ~5k queries/s ceiling — switch to maturin + cibuildwheel matrix if non-Linux batch throughput matters.
@@ -600,6 +601,8 @@ def _validate_subquery_with_fallback(
     body["model"] = model
     explore = str(body.get("view") or (candidates[0] if candidates else ""))
     body["view"] = explore
+    from lkr.schema.builder import build_explore_query_schema
+
     res: ValidationResult | None = None
     if (edata := cmap.get(explore)) is not None:
         res = validate_query({"result_format": "json", "body": body}, build_explore_query_schema(model, explore, edata))
@@ -625,6 +628,8 @@ def validate_merge_query(
     """Validate a single `WriteQuery` or multi-Explore `source_queries` Merged Results spec."""
     if not isinstance(payload, dict):
         return ValidationResult(valid=False, errors=["$: expected query payload to be a JSON object"])
+    from lkr.schema.builder import normalize_explores_map
+
     cmap = normalize_explores_map(model, explores_map)
     candidates = candidate_explores or list(cmap.keys())
     if "source_queries" not in payload:
