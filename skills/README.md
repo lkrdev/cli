@@ -18,6 +18,7 @@ npx skills add lkrdev/cli --skill generate-view-from-table
 npx skills add lkrdev/cli --skill lookml-field-curation
 npx skills add lkrdev/cli --skill lookml-grouping-linking
 npx skills add lkrdev/cli --skill looker-field-profiler
+npx skills add lkrdev/cli --skill meep
 ```
 
 ## Three Core Use Cases for Automating LookML at Scale
@@ -59,6 +60,7 @@ Every automated run passes through four model-independent gates (packaged for Gi
 | [`lkr-project-helper`](./lkr-project-helper/SKILL.md) | Greenfield Looker project bootstrap, bare Git setup, connection discovery, and instantiation from tables, raw SQL, or semantic intent. |
 | [`lookml-field-curation`](./lookml-field-curation/SKILL.md) | On-demand curation of `description:`, semantic `tags:`, `hidden:`, `suggestable:`, and `INFORMATION_SCHEMA` partition/clustering refinements. |
 | [`lookml-grouping-linking`](./lookml-grouping-linking/SKILL.md) | Authoring N-layer `grouping:` / `glossary:` / `concept:` hierarchies and `time:` date-to-measure tags in LookML refinements using `lkr parse lookml-to-links` (KC-ready JSON and zero-dependency `--format html` grouping map). |
+| [`meep`](./meep/SKILL.md) | Multi-Explore Experience Pattern (`meep-*` LookML tags) and `lkr tools meep generate` single-Explore multi-fact compiler with Tableau MFR / MicroStrategy SQL stitching, symmetric aggregates, and GitHub Actions CI checks. |
 | [`looker-field-profiler`](./looker-field-profiler/SKILL.md) | Statistical Explore field profiling (`APPROX_COUNT_DISTINCT`, quantiles, temporal spikiness) and multi-dialect scratch-schema value search PDTs. |
 | [`lkr-code-mode`](./lkr-code-mode/SKILL.md) | Offline Looker SDK discovery and Python script execution inside the Monty WASM sandbox (`lkr code-mode sandbox`). |
 | [`looker-filters`](./looker-filters/SKILL.md) | Looker filter string syntax, escaping rules, Custom Filters, and LookML/SDK filter reference. |

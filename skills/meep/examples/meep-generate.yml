@@ -1,0 +1,143 @@
+name: MEEP Single-Explore CI
+
+on:
+  pull_request:
+    paths:
+      - "**/*.lkml"
+      - "**/*.lookml"
+  push:
+    branches: [main, master]
+    paths:
+      - "**/*.lkml"
+      - "**/*.lookml"
+  workflow_dispatch:
+    inputs:
+      auto_commit:
+        description: "Regenerate MEEP explore and commit changes back to the branch"
+        type: boolean
+        default: false
+
+env:
+  LOOKML_DIR: "."
+  MEEP_MODEL: "embed_demo"
+  MEEP_OUTPUT: "explores/meep_embed_demo.explore.lkml"
+  MEEP_DIALECT: "bigquery_standard_sql"
+
+jobs:
+  meep-drift-check:
+    name: MEEP Offline Validation & Drift Check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+
+      - name: Install lkr-dev-cli
+        run: uv tool install "lkr-dev-cli[parse,tools]"
+
+      - name: Validate MEEP tags & check generated explore drift (offline, zero Looker secrets)
+        run: |
+          lkr tools meep generate \
+            --path "${{ env.LOOKML_DIR }}" \
+            --model "${{ env.MEEP_MODEL }}" \
+            --dialect "${{ env.MEEP_DIALECT }}" \
+            --output "${{ env.MEEP_OUTPUT }}" \
+            --single-line-sql \
+            --strict \
+            --check
+
+  meep-auto-regenerate:
+    name: Auto-Regenerate MEEP Explore (Optional)
+    if: github.event_name == 'workflow_dispatch' && inputs.auto_commit == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+
+      - name: Install lkr-dev-cli
+        run: uv tool install "lkr-dev-cli[parse,tools]"
+
+      - name: Regenerate MEEP explore
+        run: |
+          lkr tools meep generate \
+            --path "${{ env.LOOKML_DIR }}" \
+            --model "${{ env.MEEP_MODEL }}" \
+            --dialect "${{ env.MEEP_DIALECT }}" \
+            --output "${{ env.MEEP_OUTPUT }}" \
+            --single-line-sql
+
+      - name: Commit updated explore if changed
+        run: |
+          git diff --quiet "${{ env.MEEP_OUTPUT }}" && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${{ env.MEEP_OUTPUT }}"
+          git commit -m "chore(meep): regenerate ${{ env.MEEP_OUTPUT }}"
+          git push
+
+  looker-validate-and-test:
+    name: Looker Dev Validator & Parity Tests (Optional)
+    needs: meep-drift-check
+    if: vars.LOOKER_PROJECT_NAME != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+
+      - name: Install lkr-dev-cli
+        run: uv tool install "lkr-dev-cli[tools,code-mode]"
+
+      - name: Authenticate Looker API (--dev)
+        env:
+          LOOKERSDK_BASE_URL: ${{ secrets.LOOKERSDK_BASE_URL }}
+          LOOKERSDK_CLIENT_ID: ${{ secrets.LOOKERSDK_CLIENT_ID }}
+          LOOKERSDK_CLIENT_SECRET: ${{ secrets.LOOKERSDK_CLIENT_SECRET }}
+        run: |
+          lkr --base-url="$LOOKERSDK_BASE_URL" \
+              --client-id="$LOOKERSDK_CLIENT_ID" \
+              --client-secret="$LOOKERSDK_CLIENT_SECRET" \
+              --dev auth add-access-token
+
+      - name: Push to Looker dev workspace, validate project & verify explore is registered on model
+        env:
+          LOOKER_PROJECT_NAME: ${{ vars.LOOKER_PROJECT_NAME }}
+        run: |
+          lkr --dev tools lookml push "${{ env.LOOKML_DIR }}" --project "$LOOKER_PROJECT_NAME"
+          lkr --dev code-mode sandbox --code="
+          v = validate_project('$LOOKER_PROJECT_NAME')
+          errs = [e for e in (v.get('errors') or []) if e.get('severity') == 'error']
+          if errs:
+              raise Exception('LookML errors: ' + str(errs))
+          m = lookml_model('${{ env.MEEP_MODEL }}')
+          explores = [e['name'] for e in (m.get('explores') or [])]
+          expected = 'meep_${{ env.MEEP_MODEL }}'
+          if expected not in explores:
+              raise Exception(f'{expected} missing from model ${{ env.MEEP_MODEL }} (add include: for ${{ env.MEEP_OUTPUT }} in .model.lkml). Found: {explores}')
+          return {'status': 'ok', 'explore': expected, 'warnings': len(v.get('errors') or [])}
+          "
+
+      - name: Run LookML data tests on generated MEEP explore
+        env:
+          LOOKER_PROJECT_NAME: ${{ vars.LOOKER_PROJECT_NAME }}
+        run: |
+          lkr --dev code-mode sandbox --code="
+          res = run_lookml_test('$LOOKER_PROJECT_NAME', model='${{ env.MEEP_MODEL }}')
+          failed = [r for r in (res or []) if not r.get('success')]
+          if failed:
+              raise Exception('LookML data tests failed: ' + str(failed))
+          return {'tests_passed': len(res or [])}
+          "

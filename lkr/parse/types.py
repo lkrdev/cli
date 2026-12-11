@@ -114,6 +114,9 @@ class ApiLookmlModelExploreField(BaseModel):
     source_file_path: str | None = None
     sql: str | None = None
     sql_case: list[ApiLookmlModelExploreFieldSqlCase] | None = None
+    sql_distinct_key: str | None = None
+    required_joins: list[str] | None = None
+    required_fields: list[str] | None = None
     filters: list[ApiLookmlModelExploreFieldMeasureFilters] | None = None
 
 
@@ -144,9 +147,11 @@ class ApiLookmlModelExploreJoins(BaseModel):
     outer_only: bool | None = None
     relationship: str = ""
     required_joins: list[str] | None = None
+    sql: str | None = None
     sql_foreign_key: str | None = None
     sql_on: str | None = None
     sql_table_name: str | None = None
+    sql_where: str | None = None
     type: str | None = None
     view_label: str | None = None
     name: str
@@ -180,7 +185,9 @@ class ApiLookmlModelExplore(BaseModel):
     model_name: str
     view_name: str
     hidden: bool = False
+    sql_always_where: str | None = None
     sql_table_name: str | None = None
+    explore_sql_table_name: str | None = None
     access_filters: list[dict[str, object]] = Field(default_factory=list)
     aliases: list[ApiLookmlModelExploreAlias] = Field(default_factory=list)
     always_filter: list[dict[str, str]] = Field(default_factory=list)
