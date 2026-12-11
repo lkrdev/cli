@@ -92,6 +92,15 @@ Per-explore compilation errors (`{"model": str, "explore": str, "error": str}`) 
 | `in_explore` | No | Field or `explore_query` → Looker Explore |
 | `used_in_query` | No | Field → LookML `explore` `query:` block |
 
+### Cross-Explore Projections & `missing_fields`
+
+Each grouping computes a per-explore projection under `entities.groupings[*].explores[explore_id]` containing:
+- `fields`: explore-qualified field names present in that explore.
+- `aliased_fields`: map of canonical `original_view.field` → aliased `view.field` when a view is joined via `from:` under a different name.
+- `hidden_fields`: grouping members hidden in that explore.
+- `missing_fields` (**"Missing vs other explores"**): canonical fields (`original_view.field`) tagged in the grouping in *other* explores that are not joined or exposed in *this* explore—surfacing cross-explore metric drift and coverage gaps. In `--format html`, each missing field shows the explore(s) it comes from, switches between **Labels** and **Names**, and jumps to the source field on click.
+- `explore_url` & `explore_query_ids`: runnable `/explore/...` query URL for that explore's grouping members and matching LookML `explore` `query:` IDs.
+
 ### Relative Looker URLs & Refinement Chains
 
 - **Explore & Explore Query URLs**: `/explore/{model}/{explore}` and `/explore/{model}/{explore}?fields=...&pivots=...&f[view.field]=...&sorts=...&limit=...` (omitting `vis=`).
@@ -122,6 +131,10 @@ uvx lkr-dev-cli parse lookml-to-links \
   --output grouping_map.html
 ```
 
-### Interactive HTML Grouping Map Preview (`--format html`)
+### Interactive HTML Grouping Map (`--format html`)
+
+- **Canvas navigation**: click-and-drag anywhere on the canvas to pan, scroll the mouse wheel to zoom toward the cursor, pinch on trackpads/touchscreens to zoom and pan, or use the bottom-right zoom dock (`−`, `%`, `+`, Fit).
+- **Labels vs Names**: the right-aligned toolbar toggle switches nodes, explore chips, the explore filter, **Field Dependencies**, and **Missing vs other explores** between Looker business labels and raw LookML names (`view.field` / `model::explore`).
+- **Interactive legend & sidebar**: click legend pills to show/hide link types (including OFF-by-default **Field DAG** arrows and **Grouping Peer** edges), and click any grouping or field to open its drawer with Looker links, refinement chains, cross-explore coverage, and recursive **Field Dependencies**.
 
 ![LookML Grouping & Link Map](https://raw.githubusercontent.com/lkrdev/cli/main/assets/lookml_grouping_map.png)

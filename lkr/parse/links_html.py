@@ -46,6 +46,7 @@ _HTML_TEMPLATE = r"""<!doctype html>
     padding: 3px 7px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 11px;
     background: #fff; color: var(--text); outline: none;
   }
+  #explore-filter { width: 155px; }
   input[type="text"]:focus, select:focus {
     border-color: #7c3aed; box-shadow: 0 0 0 2px rgba(124, 58, 237, .12);
   }
@@ -56,7 +57,7 @@ _HTML_TEMPLATE = r"""<!doctype html>
   button:hover { background: #f8fafc; border-color: #94a3b8; }
   .seg-toggle {
     display: inline-flex; align-items: center; padding: 1.5px; border: 1px solid #cbd5e1;
-    border-radius: 6px; background: #f1f5f9; gap: 1px;
+    border-radius: 6px; background: #f1f5f9; gap: 1px; margin-left: auto;
   }
   .seg-btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 3px;
@@ -99,10 +100,11 @@ _HTML_TEMPLATE = r"""<!doctype html>
   main { flex: 1; display: flex; min-height: 0; }
   .canvas-pane { flex: 1; position: relative; display: flex; min-height: 0; min-width: 0; }
   #viewport {
-    flex: 1; overflow: auto; position: relative;
+    flex: 1; overflow: hidden; position: relative; cursor: grab; touch-action: none;
     background: radial-gradient(#d5dce6 1px, transparent 1px) 0 0 / 18px 18px var(--bg);
   }
-  #canvas { display: block; }
+  #viewport.panning { cursor: grabbing; user-select: none; }
+  #canvas { display: block; width: 100%; height: 100%; }
   .zoom-dock {
     position: absolute; right: 16px; bottom: 16px; z-index: 10;
     display: inline-flex; align-items: center; gap: 2px; padding: 4px; border-radius: 999px;
@@ -162,7 +164,13 @@ _HTML_TEMPLATE = r"""<!doctype html>
   .f-row:hover { background: #f1f5f9; }
   .f-main { display: flex; align-items: center; gap: 5px; min-width: 0; }
   .f-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #0f172a; font-weight: 500; }
-  .miss-row { font-size: 10px; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; border-radius: 4px; padding: 3px 6px; margin-top: 5px; }
+  .miss-row { font-size: 10px; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; border-radius: 4px; padding: 4px 6px; margin-top: 5px; }
+  .miss-hdr { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 2px; }
+  .miss-item { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; padding: 1.5px 3px; border-radius: 3px; }
+  .miss-item > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .miss-item[data-jump] { cursor: pointer; }
+  .miss-item[data-jump]:hover { background: #fee2e2; }
+  .miss-src { font-size: 9px; color: #991b1b; opacity: .82; text-align: right; flex: none; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .meta-row { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 5px; }
   .badge {
     font-size: 10px; padding: 1px 5px; border-radius: 4px; background: #f1f5f9; color: #334155;
@@ -390,6 +398,8 @@ _HTML_TEMPLATE = r"""<!doctype html>
   let exploreFilter = "";
   let showUncat = false;
   let zoom = 1;
+  let panX = 0;
+  let panY = 0;
   let baseW = 680;
   let baseH = 360;
 
@@ -410,33 +420,35 @@ _HTML_TEMPLATE = r"""<!doctype html>
   }
   syncExploreFilter();
 
-  function applyZoom() {
-    canvasSvg.style.width = `${Math.round(baseW * zoom)}px`;
-    canvasSvg.style.height = `${Math.round(baseH * zoom)}px`;
+  function applyTransform() {
+    const stage = canvasSvg.querySelector("#stage");
+    if (stage) stage.setAttribute("transform", `translate(${panX}, ${panY}) scale(${zoom})`);
+    const step = 18 * zoom;
+    viewport.style.backgroundPosition = `${panX}px ${panY}px`;
+    viewport.style.backgroundSize = `${step}px ${step}px`;
     zoomPctBtn.textContent = `${Math.round(zoom * 100)}%`;
   }
   function setZoom(next, cx, cy) {
-    const clamped = Math.max(0.25, Math.min(3, Math.round(next * 100) / 100));
+    const clamped = Math.max(0.25, Math.min(3, next));
     if (clamped !== zoom) {
       const rect = viewport.getBoundingClientRect();
       const ox = (cx == null ? rect.left + rect.width / 2 : cx) - rect.left;
       const oy = (cy == null ? rect.top + rect.height / 2 : cy) - rect.top;
-      const px = (viewport.scrollLeft + ox) / zoom;
-      const py = (viewport.scrollTop + oy) / zoom;
+      const wx = (ox - panX) / zoom;
+      const wy = (oy - panY) / zoom;
       zoom = clamped;
-      applyZoom();
-      viewport.scrollLeft = Math.max(0, px * zoom - ox);
-      viewport.scrollTop = Math.max(0, py * zoom - oy);
-    } else {
-      applyZoom();
+      panX = ox - wx * zoom;
+      panY = oy - wy * zoom;
     }
+    applyTransform();
   }
   function fitBounds() {
-    if (!baseW || !baseH || !viewport.clientWidth || !viewport.clientHeight) return setZoom(1);
-    const fit = Math.min(viewport.clientWidth / baseW, viewport.clientHeight / baseH, 1);
-    zoom = Math.max(0.25, Math.round(fit * 100) / 100);
-    applyZoom();
-    viewport.scrollTo({ left: 0, top: 0 });
+    const vw = viewport.clientWidth, vh = viewport.clientHeight;
+    if (!baseW || !baseH || !vw || !vh) { panX = 0; panY = 0; zoom = 1; return applyTransform(); }
+    zoom = Math.max(0.25, Math.min(1, Math.min(vw / baseW, vh / baseH)));
+    panX = 0;
+    panY = 0;
+    applyTransform();
   }
 
   function splitKey(k) {
@@ -573,11 +585,8 @@ _HTML_TEMPLATE = r"""<!doctype html>
     if (!columns.length) {
       baseW = 600;
       baseH = 120;
-      svg.setAttribute("width", "600");
-      svg.setAttribute("height", "120");
-      svg.setAttribute("viewBox", "0 0 600 120");
-      svg.innerHTML = `<text x="24" y="54" fill="#64748b" font-size="13">No grouping or auto-linked fields match the current filters.</text>`;
-      applyZoom();
+      svg.innerHTML = `<g id="stage"><text x="24" y="54" fill="#64748b" font-size="13">No grouping or auto-linked fields match the current filters.</text></g>`;
+      applyTransform();
       return;
     }
 
@@ -755,6 +764,7 @@ _HTML_TEMPLATE = r"""<!doctype html>
           <path d="M0,0.8 L6.5,3.5 L0,6.2 Z" fill="#0284c7"/>
         </marker>
       </defs>`,
+      `<g id="stage">`,
     ];
 
     for (const ln of treeLines) {
@@ -829,13 +839,11 @@ _HTML_TEMPLATE = r"""<!doctype html>
       out.push(`</g>`);
     }
 
+    out.push(`</g>`);
     baseW = totalW;
     baseH = totalH;
-    svg.setAttribute("width", String(totalW));
-    svg.setAttribute("height", String(totalH));
-    svg.setAttribute("viewBox", `0 0 ${totalW} ${totalH}`);
     svg.innerHTML = out.join("");
-    applyZoom();
+    applyTransform();
 
     svg.querySelectorAll(".edge").forEach(el => {
       const idx = Number(el.getAttribute("data-eidx"));
@@ -890,6 +898,14 @@ _HTML_TEMPLATE = r"""<!doctype html>
       }
       parts.push(`<h2>${esc(g.label)}${nsList.length ? ` <span class="badge" style="vertical-align:middle">${esc(nsList.join(", "))}</span>` : ""}</h2>`);
       const expEntries = Object.entries(g.explores || {}).filter(([eid]) => !exploreFilter || eid === exploreFilter);
+      const canonFieldsInG = {};
+      for (const [oeid, oproj] of Object.entries(g.explores || {})) {
+        for (const fn of (oproj.fields || [])) {
+          const fObj = fieldById[`${oeid}::${fn}`];
+          if (fObj) (canonFieldsInG[fObj.canonical_field] ||= []).push(fObj);
+        }
+      }
+      const jumpKeyFor = fid => `${(entityGroupings[fid] || []).find(gid => sameBranch(gid, g.id)) || (entityGroupings[fid] || [])[0] || g.id}@@${fid}`;
       parts.push(`<h3>Explores (${expEntries.length})</h3>`);
       for (const [eid, proj] of expEntries) {
         const ec = exploreColors[eid] || { bg: "#f1f5f9", fg: "#334155" };
@@ -903,9 +919,8 @@ _HTML_TEMPLATE = r"""<!doctype html>
           for (const pf of projFields) {
             const fs = FIELD_STYLE[pf.category] || FIELD_STYLE.dimension;
             const aliasChip = pf.view !== pf.original_view ? `<span class="rel-x">from ${esc(pf.original_view)}</span>` : "";
-            const jumpGid = (entityGroupings[pf.id] || []).find(gid => sameBranch(gid, g.id)) || (entityGroupings[pf.id] || [])[0] || g.id;
             const lblMarkup = devView ? `<code class="f-lbl">${esc(pf.name)}</code>` : `<span class="f-lbl">${esc(fieldText(pf))}</span>`;
-            parts.push(`<div class="f-row" data-jump="${esc(`${jumpGid}@@${pf.id}`)}" title="${esc(devView ? (pf.label_short || pf.name) : pf.name)}"><span class="f-main"><span class="tag-pill" style="background:${fs.bg};color:${fs.fg}">${fs.tag}</span>${lblMarkup}</span>${aliasChip}</div>`);
+            parts.push(`<div class="f-row" data-jump="${esc(jumpKeyFor(pf.id))}" title="${esc(devView ? (pf.label_short || pf.name) : pf.name)}"><span class="f-main"><span class="tag-pill" style="background:${fs.bg};color:${fs.fg}">${fs.tag}</span>${lblMarkup}</span>${aliasChip}</div>`);
           }
         }
         const projQueries = (proj.explore_query_ids || []).map(qid => queryById[qid]).filter(Boolean).sort(cmpName);
@@ -917,7 +932,18 @@ _HTML_TEMPLATE = r"""<!doctype html>
           }
         }
         if ((proj.missing_fields || []).length) {
-          parts.push(`<div class="miss-row">Missing vs other explores: ${proj.missing_fields.map(x => `<code>${esc(x)}</code>`).join(", ")}</div>`);
+          const missItems = proj.missing_fields.map(cf => {
+            const srcs = (canonFieldsInG[cf] || []).slice().sort(cmpName);
+            const mf = srcs[0];
+            const disp = devView ? cf : (mf ? fieldText(mf) : cf);
+            const fromExps = [...new Set(srcs.map(s => s.explore_id))];
+            const fromText = fromExps.map(e => exploreText(e)).join(", ");
+            const jumpAttr = mf ? ` data-jump="${esc(jumpKeyFor(mf.id))}"` : "";
+            const lbl = devView ? `<code>${esc(disp)}</code>` : `<span>${esc(disp)}</span>`;
+            const tip = `${cf}${fromExps.length ? ` (in ${fromExps.join(", ")})` : ""}`;
+            return { disp, html: `<div class="miss-item"${jumpAttr} title="${esc(tip)}">${lbl}${fromText ? `<span class="miss-src">${esc(fromText)}</span>` : ""}</div>` };
+          }).sort((a, b) => a.disp.localeCompare(b.disp, undefined, { sensitivity: "base" }));
+          parts.push(`<div class="miss-row"><div class="miss-hdr">Missing vs other explores (${missItems.length})</div>${missItems.map(x => x.html).join("")}</div>`);
         }
         parts.push(`</div>`);
       }
@@ -1067,24 +1093,75 @@ _HTML_TEMPLATE = r"""<!doctype html>
   document.getElementById("zoom-in").addEventListener("click", () => setZoom(zoom + 0.15));
   zoomPctBtn.addEventListener("click", () => setZoom(1));
   document.getElementById("zoom-fit").addEventListener("click", fitBounds);
-  viewport.addEventListener("wheel", e => {
-    if (!(e.ctrlKey || e.metaKey)) return;
+  let drag = null;
+  let suppressClick = false;
+  let pinch = null;
+  viewport.addEventListener("pointerdown", e => {
+    if (pinch || (e.pointerType === "mouse" && e.button !== 0)) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, px: panX, py: panY, moved: false };
+  });
+  viewport.addEventListener("pointermove", e => {
+    if (!drag || e.pointerId !== drag.id || pinch) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.moved) {
+      if (Math.hypot(dx, dy) < 4) return;
+      drag.moved = true;
+      viewport.classList.add("panning");
+      try { viewport.setPointerCapture(e.pointerId); } catch {}
+    }
+    panX = drag.px + dx;
+    panY = drag.py + dy;
+    applyTransform();
+  });
+  function endDrag(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const wasDrag = drag.moved;
+    drag = null;
+    viewport.classList.remove("panning");
+    if (wasDrag) {
+      suppressClick = true;
+      setTimeout(() => { suppressClick = false; }, 0);
+    }
+  }
+  viewport.addEventListener("pointerup", endDrag);
+  viewport.addEventListener("pointercancel", endDrag);
+  viewport.addEventListener("click", e => {
+    if (!suppressClick) return;
+    suppressClick = false;
+    e.stopPropagation();
     e.preventDefault();
-    setZoom(zoom * (e.deltaY < 0 ? 1.1 : 0.9), e.clientX, e.clientY);
+  }, true);
+  viewport.addEventListener("wheel", e => {
+    e.preventDefault();
+    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * viewport.clientHeight : e.deltaY;
+    const sens = (e.ctrlKey || e.metaKey) ? 0.01 : 0.002;
+    const factor = Math.max(0.75, Math.min(1.35, Math.exp(-dy * sens)));
+    setZoom(zoom * factor, e.clientX, e.clientY);
   }, { passive: false });
-  const touchDist = e => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-  let pinchDist = null;
-  let pinchZoom = 1;
+  let gestureZoom = 1;
+  viewport.addEventListener("gesturestart", e => { e.preventDefault(); gestureZoom = zoom; });
+  viewport.addEventListener("gesturechange", e => { e.preventDefault(); setZoom(gestureZoom * e.scale, e.clientX, e.clientY); });
+  const touchPair = e => {
+    const [a, b] = e.touches;
+    return { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), mx: (a.clientX + b.clientX) / 2, my: (a.clientY + b.clientY) / 2 };
+  };
   viewport.addEventListener("touchstart", e => {
-    if (e.touches.length === 2) { pinchDist = touchDist(e); pinchZoom = zoom; }
+    if (e.touches.length === 2) { drag = null; viewport.classList.remove("panning"); pinch = { ...touchPair(e), zoom, px: panX, py: panY }; }
   }, { passive: true });
   viewport.addEventListener("touchmove", e => {
-    if (e.touches.length === 2 && pinchDist) {
+    if (e.touches.length === 2 && pinch && pinch.d > 0) {
       e.preventDefault();
-      setZoom(pinchZoom * (touchDist(e) / pinchDist), (e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2);
+      const cur = touchPair(e);
+      const rect = viewport.getBoundingClientRect();
+      const ox0 = pinch.mx - rect.left, oy0 = pinch.my - rect.top;
+      const wx = (ox0 - pinch.px) / pinch.zoom, wy = (oy0 - pinch.py) / pinch.zoom;
+      zoom = Math.max(0.25, Math.min(3, pinch.zoom * (cur.d / pinch.d)));
+      panX = (cur.mx - rect.left) - wx * zoom;
+      panY = (cur.my - rect.top) - wy * zoom;
+      applyTransform();
     }
   }, { passive: false });
-  viewport.addEventListener("touchend", () => { pinchDist = null; }, { passive: true });
+  viewport.addEventListener("touchend", e => { if (e.touches.length < 2) pinch = null; }, { passive: true });
 
   render();
   requestAnimationFrame(fitBounds);
