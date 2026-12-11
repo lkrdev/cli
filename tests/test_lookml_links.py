@@ -672,6 +672,12 @@ def test_cli_format_html_zero_dependency_output(tmp_path: Path) -> None:
     assert "zoom-fit" in html
     assert "mode-user" in html
     assert "mode-dev" in html
+    assert "margin-left: auto;" in html
+    assert 'id="stage"' in html
+    assert "pointerdown" in html
+    assert "gesturechange" in html
+    assert "canonFieldsInG" in html
+    assert "miss-src" in html
     assert ".edge.active, .edge:hover" in html
 
     # Optional embed options: base_url, nonce, show_brand
