@@ -2227,7 +2227,13 @@ def test_schema_generate_compact_projection(tmp_path: Path) -> None:
                         {"label": "Rev", "value": "rev"},
                         {"label": "Cnt", "value": "cnt"},
                     ],
-                }
+                },
+                {
+                    "name": "order_items.empty_enum_param",
+                    "type": "unquoted",
+                    "parameter": True,
+                    "has_allowed_values": True,
+                },
             ],
         }
     }
@@ -2246,6 +2252,7 @@ def test_schema_generate_compact_projection(tmp_path: Path) -> None:
     assert filters["order_items.created_date"] == "datetime"
     assert filters["order_items.is_returned"] == "boolean"
     assert filters["order_items.metric_param"] == {"enum": ["rev", "cnt"]}
+    assert filters["order_items.empty_enum_param"] == {"enum": []}
 
     wrapped_path = tmp_path / "wrapped_explore.json"
     wrapped_path.write_text(

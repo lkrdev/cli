@@ -59,7 +59,7 @@ def build_compact_explore_schema(
             if (is_param or bool(f.get("parameter"))) and (
                 f.get("has_allowed_values") or allowed
             ):
-                filters_map[name] = {"enum": allowed}
+                filters_map[name] = {"enum": allowed or []}
                 continue
             short_type = _COMPACT_FILTER_TYPES.get(
                 classify_filter_expression_ref(f), "string"
