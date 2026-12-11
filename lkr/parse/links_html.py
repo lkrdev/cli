@@ -1094,7 +1094,7 @@ _HTML_TEMPLATE = r"""<!doctype html>
   zoomPctBtn.addEventListener("click", () => setZoom(1));
   document.getElementById("zoom-fit").addEventListener("click", fitBounds);
   let drag = null;
-  let suppressClick = false;
+  let lastDragTime = 0;
   let pinch = null;
   viewport.addEventListener("pointerdown", e => {
     if (pinch || (e.pointerType === "mouse" && e.button !== 0)) return;
@@ -1118,16 +1118,13 @@ _HTML_TEMPLATE = r"""<!doctype html>
     const wasDrag = drag.moved;
     drag = null;
     viewport.classList.remove("panning");
-    if (wasDrag) {
-      suppressClick = true;
-      setTimeout(() => { suppressClick = false; }, 0);
-    }
+    if (wasDrag) lastDragTime = Date.now();
   }
   viewport.addEventListener("pointerup", endDrag);
   viewport.addEventListener("pointercancel", endDrag);
   viewport.addEventListener("click", e => {
-    if (!suppressClick) return;
-    suppressClick = false;
+    if (Date.now() - lastDragTime >= 200) return;
+    lastDragTime = 0;
     e.stopPropagation();
     e.preventDefault();
   }, true);
