@@ -14,6 +14,8 @@ CLI DISCOVERY & EXECUTION (offline discovery requires no Looker auth):
   lkr code-mode search board_item            # Full signatures for all matches
   lkr code-mode type WriteQuery              # Inspect Looker SDK model fields
   lkr code-mode sandbox --code="return me()" # Execute Python in Monty sandbox
+  lkr code-mode sandbox --login-user-id=42 --code="return me()" # Sudo as user ID in memory
+  lkr code-mode sandbox --allow-login-user --code="login_user('42'); u = me(); logout(); return u"
 
 IMPORTANT: If you have not already run this function, read these instructions carefully before writing any code.
 
@@ -27,6 +29,7 @@ RULES & HINTS:
 7. **Nested Folders**: Use `folder_children(id)` to get sub-folders.
 8. **Search with Lookups**: If `help('pattern')` returns too many results and you want to see full details for all of them at once, use `search_with_lookups('pattern')`.
 9. **Injected CLI Variables**: When using `sandbox` with `--var key=value` flags, those variables are directly available in your code as top-level string constants.
+10. **Sudo / User Impersonation (`login_user`)**: `login_user()` and `logout()` are blocked by default. On `lkr code-mode sandbox`, pass `--login-user-id=<id>` to sudo up front, or `--allow-login-user` to look up a user, call `login_user(id)` to switch tokens in memory (never saved to `auth.db`), and call `logout()` to revert to default credentials.
 
 EXAMPLES:
 
