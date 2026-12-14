@@ -490,4 +490,212 @@ def test_codemode_mcp_run_streamable_http_and_headless_oauth_error(
     pkce_mock.assert_not_called()
 
 
+def test_login_user_blocked_by_default_and_hidden_from_mcp() -> None:
+    import inspect
 
+    params = inspect.signature(run_python_code).parameters
+    assert "allow_login_user" not in params
+    assert "login_user_id" not in params
+
+    res = run_python_code("return login_user('42')")
+    assert "login_user (sudo) is disabled in code-mode by default" in res
+
+    cli_res = runner.invoke(
+        app, ["code-mode", "sandbox", "--code", "login_user('42')"]
+    )
+    assert "login_user (sudo) is disabled in code-mode by default" in cli_res.stdout
+
+    logout_res = run_python_code("return logout()")
+    assert "logout is disabled in code-mode unless ending an active --allow-login-user sudo session." in logout_res
+
+    sudo_help = run_python_code("return help('sudo')")
+    assert "Function: login_user" in sudo_help
+    assert "Function: logout" in sudo_help
+
+    login_lookup = run_python_code("return lookup('login_user')")
+    assert "--login-user-id" in login_lookup
+    assert "--allow-login-user" in login_lookup
+
+    assert "--login-user-id" in run_python_code("return readme()")
+
+
+def test_cli_sandbox_login_user_id_and_allow_login_user(
+    tmp_path: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+    from pathlib import Path
+
+    from looker_sdk.rtl.auth_token import AccessToken
+    from looker_sdk.rtl.transport import Response, ResponseMode
+
+    import lkr.codemode.main as cm_mod
+    from lkr.auth_service import MonkeyPatchTransport, SqlLiteAuth
+    from lkr.classes import LkrCtxObj
+
+    db_path = Path(str(tmp_path)) / "auth.db"
+    with SqlLiteAuth(LkrCtxObj(), db_path=str(db_path)) as sql_auth:
+        sql_auth.add_auth(
+            "active-inst",
+            "https://example.looker.com",
+            AccessToken(
+                access_token="token-active",
+                refresh_token="refresh-active",
+                token_type="Bearer",
+                expires_in=3600,
+            ),
+            use_production=True,
+        )
+
+    blocked_login_msg = "login_user (sudo) is disabled in code-mode by default"
+    blocked_logout_msg = (
+        "logout is disabled in code-mode unless ending an active --allow-login-user sudo session."
+    )
+
+    monkeypatch.setattr("lkr.auth_service.os.path.expanduser", lambda _p: str(db_path))
+    monkeypatch.setattr(cm_mod, "get_mcp_sdk", _REAL_GET_MCP_SDK)
+    for env_var in ("LOOKERSDK_CLIENT_ID", "LOOKERSDK_CLIENT_SECRET", "LOOKERSDK_BASE_URL"):
+        monkeypatch.delenv(env_var, raising=False)
+
+    http_log: list[tuple[str, str, str]] = []
+
+    def fake_request(
+        self: object,
+        method: object,
+        path: str,
+        query_params: object = None,
+        body: object = None,
+        authenticator: object = None,
+        transport_options: object = None,
+    ) -> Response:
+        headers = authenticator(transport_options or {}) if callable(authenticator) else {}
+        auth_header = (
+            str(headers.get("Authorization", "")) if isinstance(headers, dict) else ""
+        )
+        m_str = getattr(method, "name", str(method))
+        http_log.append((m_str, path, auth_header))
+        if m_str == "POST" and "/api/4.0/login/" in path:
+            uid = path.rsplit("/", 1)[-1]
+            payload = json.dumps(
+                {
+                    "access_token": f"sudo-tok-{uid}",
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                }
+            ).encode()
+            return Response(True, payload, ResponseMode.STRING)
+        if m_str == "GET" and path.endswith("/api/4.0/user"):
+            token_val = auth_header.removeprefix("Bearer ")
+            uid = token_val.removeprefix("sudo-tok-") if token_val.startswith("sudo-tok-") else "admin"
+            return Response(True, json.dumps({"id": uid}).encode(), ResponseMode.STRING)
+        if m_str == "DELETE" and path.endswith("/api/logout"):
+            return Response(True, b"", ResponseMode.STRING)
+        raise AssertionError(f"Unexpected request: {m_str} {path}")
+
+    monkeypatch.setattr(MonkeyPatchTransport, "request", fake_request)
+
+    # 1) Static --login-user-id=42 impersonates user 42 in memory without DB writes
+    res_static = runner.invoke(
+        app,
+        ["code-mode", "sandbox", "--login-user-id=42", "--code", "return me()"],
+    )
+    assert res_static.exit_code == 0, res_static.output
+    assert json.loads(res_static.stdout)["id"] == "42"
+    assert http_log == [
+        ("POST", "https://example.looker.com/api/4.0/login/42", "Bearer token-active"),
+        ("GET", "https://example.looker.com/api/4.0/user", "Bearer sudo-tok-42"),
+    ]
+
+    # Static --login-user-id still blocks in-sandbox login_user() and logout() unless --allow-login-user is passed
+    res_static_blocked_login = runner.invoke(
+        app,
+        ["code-mode", "sandbox", "--login-user-id=42", "--code", "login_user('99')"],
+    )
+    assert blocked_login_msg in res_static_blocked_login.stdout
+
+    res_static_blocked_logout = runner.invoke(
+        app,
+        ["code-mode", "sandbox", "--login-user-id=42", "--code", "logout()"],
+    )
+    assert blocked_logout_msg in res_static_blocked_logout.stdout
+
+    # 2) Dynamic --allow-login-user: logout() blocked when not sudo'ing, allowed while sudo'ing, then blocked again after reverting
+    http_log.clear()
+    res_not_sudo_logout = runner.invoke(
+        app,
+        ["code-mode", "sandbox", "--allow-login-user", "--code", "logout()"],
+    )
+    assert blocked_logout_msg in res_not_sudo_logout.stdout
+    assert http_log == []
+
+    res_double_logout = runner.invoke(
+        app,
+        ["code-mode", "sandbox", "--allow-login-user", "--code", "login_user('42'); logout(); logout()"],
+    )
+    assert blocked_logout_msg in res_double_logout.stdout
+    http_log.clear()
+
+    dynamic_code = """
+default_u = me()
+l42 = login_user("42")
+u42 = me()
+l99 = sdk.login_user(99)
+u99 = me()
+out_ret = logout()
+after_u = me()
+return {
+    "default_u": default_u["id"],
+    "l42": l42,
+    "u42": u42["id"],
+    "l99": l99,
+    "u99": u99["id"],
+    "out_ret": out_ret,
+    "after_u": after_u["id"],
+}
+"""
+    res_dyn = runner.invoke(
+        app,
+        ["code-mode", "sandbox", "--allow-login-user", "--code", dynamic_code],
+    )
+    assert res_dyn.exit_code == 0, res_dyn.output
+    parsed = json.loads(res_dyn.stdout)
+    assert parsed == {
+        "default_u": "admin",
+        "l42": {"user_id": "42", "token_type": "Bearer", "expires_in": 3600},
+        "u42": "42",
+        "l99": {"user_id": "99", "token_type": "Bearer", "expires_in": 3600},
+        "u99": "99",
+        "out_ret": "",
+        "after_u": "admin",
+    }
+    assert http_log == [
+        ("GET", "https://example.looker.com/api/4.0/user", "Bearer token-active"),
+        ("POST", "https://example.looker.com/api/4.0/login/42", "Bearer token-active"),
+        ("GET", "https://example.looker.com/api/4.0/user", "Bearer sudo-tok-42"),
+        ("DELETE", "https://example.looker.com/api/logout", "Bearer sudo-tok-42"),
+        ("POST", "https://example.looker.com/api/4.0/login/99", "Bearer token-active"),
+        ("GET", "https://example.looker.com/api/4.0/user", "Bearer sudo-tok-99"),
+        ("DELETE", "https://example.looker.com/api/logout", "Bearer sudo-tok-99"),
+        ("GET", "https://example.looker.com/api/4.0/user", "Bearer token-active"),
+    ]
+
+    # 3) Empty user_id errors cleanly
+    res_empty_flag = runner.invoke(
+        app, ["code-mode", "sandbox", "--login-user-id", "  ", "--code", "return me()"]
+    )
+    assert "user_id must be a non-empty string or integer" in res_empty_flag.stdout
+
+    res_empty_call = runner.invoke(
+        app, ["code-mode", "sandbox", "--allow-login-user", "--code", "login_user('')"]
+    )
+    assert "user_id must be a non-empty string or integer" in res_empty_call.stdout
+
+    res_none_call = runner.invoke(
+        app, ["code-mode", "sandbox", "--allow-login-user", "--code", "login_user(None)"]
+    )
+    assert "user_id must be a non-empty string or integer" in res_none_call.stdout
+
+    # 4) Verify auth.db was never overwritten with sudo tokens
+    check_conn = sqlite3.connect(db_path)
+    rows = check_conn.execute("SELECT instance_name, access_token FROM auth").fetchall()
+    check_conn.close()
+    assert rows == [("active-inst", "token-active")]

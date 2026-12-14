@@ -662,6 +662,8 @@ $ lkr code-mode sandbox [OPTIONS]
 * `-c, --code <str>`: Execute Python code directly in the sandbox
 * `-f, --file <str>`: Execute Python code from a file in the sandbox
 * `--allow-update-session`: Allow calling update_session inside code-mode
+* `--allow-login-user`: Allow calling login_user/logout (sudo) inside code-mode in memory without writing auth.db
+* `--login-user-id <str>`: Sudo/impersonate this Looker user ID in memory before executing code (login_user)
 * `-v, --var <str>`: Inject variable as key=value pair (e.g. -v project=my_project)
 * `--help`: Show this message and exit.
 

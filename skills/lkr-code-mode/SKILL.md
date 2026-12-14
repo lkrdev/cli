@@ -107,6 +107,25 @@ uv run lkr code-mode sandbox --dev-mode --code="return all_projects()"
 uvx --from "lkr-dev-cli[code-mode]" lkr-dev-cli code-mode sandbox --dev-mode --code="return all_projects()"
 ```
 
+### Sudo / User Impersonation (`login_user`)
+
+Impersonate another Looker user in memory (never written to `~/.lkr/auth.db`):
+
+- **Known user ID (`--login-user-id`)**: Sudo as that user for the whole sandbox run (`login_user()` and `logout()` stay blocked):
+  ```bash
+  uv run lkr code-mode sandbox --login-user-id=42 --code="return me()"
+  ```
+- **Dynamic lookup & revert (`--allow-login-user`)**: Use default credentials to find a user, call `login_user(id)` to switch tokens in memory, then `logout()` to revert to default credentials (`logout()` is blocked when not sudo'ing):
+  ```bash
+  uv run lkr code-mode sandbox --allow-login-user --code='
+  u = search_users(email="alice@example.com", fields="id")[0]
+  login_user(u["id"])
+  impersonated = me()
+  logout()
+  return {"impersonated": impersonated["id"], "reverted_to": me()["id"]}
+  '
+  ```
+
 ## Authentication Workflow and Pre-Flight Checks
 
 Perform this check once per conversation when establishing the Looker connection. Once verified or when an active session exists, subsequent sandbox commands reuse the session directly.

@@ -61,6 +61,19 @@ def _get_operation_map() -> dict[str, dict[str, str]]:
         
     return _operation_map
 
+_CODEMODE_DOC_NOTES: dict[str, str] = {
+    "login_user": (
+        "Code Mode (sudo / user impersonation): Disabled by default. "
+        "Pass `lkr code-mode sandbox --login-user-id=<id>` to sudo up front, or "
+        "`--allow-login-user` to switch `sdk.auth` in memory (never written to auth.db) and revert with `logout()`."
+    ),
+    "logout": (
+        "Code Mode (sudo revert): Blocked unless ending an active `--allow-login-user` sudo session, "
+        "which revokes only the temporary sudo token and reverts to default credentials."
+    ),
+}
+
+
 def _get_enhanced_doc(name: str, method: object) -> str:
     doc = method.__doc__ or ""
     op_map = _get_operation_map()
@@ -76,8 +89,10 @@ def _get_enhanced_doc(name: str, method: object) -> str:
             parts.append(description)
             
         if parts:
-            return "\n".join(parts)
-            
+            doc = "\n".join(parts)
+
+    if note := _CODEMODE_DOC_NOTES.get(name):
+        return f"{doc}\n\n{note}" if doc else note
     return doc
 
 

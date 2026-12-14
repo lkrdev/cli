@@ -8,10 +8,11 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NoReturn, cast
 
 import pydantic_monty
 import typer
+from looker_sdk.rtl.transport import TransportOptions
 from mcp.server.fastmcp import FastMCP
 
 from lkr.auth_service import get_auth, is_auth_expired
@@ -91,24 +92,35 @@ def get_mcp_sdk(
     return sdk
 
 
-@mcp.tool()
-def run_python_code(
-    code: str, dev_mode: bool = False, allow_update_session: bool = False
+def _sudo_login_user(
+    sdk: ExtendedLooker40SDK,
+    user_id: str | int,
+    transport_options: TransportOptions | None = None,
+) -> dict[str, object]:
+    """Switch sdk.auth in memory to impersonate user_id without persisting to auth.db."""
+    if user_id is None or isinstance(user_id, bool) or not (uid := str(user_id).strip()):
+        raise ValueError("user_id must be a non-empty string or integer")
+    encoded_uid = sdk.encode_path_param(uid)
+    current_sudo = getattr(sdk.auth, "_sudo_id", None)
+    if current_sudo is not None and str(current_sudo) != encoded_uid:
+        sdk.auth.logout(transport_options=transport_options)
+    sdk.auth.login_user(cast(int, encoded_uid), transport_options=transport_options)
+    tok = sdk.auth.sudo_token
+    return {
+        "user_id": uid,
+        "token_type": tok.token_type,
+        "expires_in": tok.expires_in,
+    }
+
+
+def _run_python_code(
+    code: str,
+    *,
+    dev_mode: bool = False,
+    allow_update_session: bool = False,
+    allow_login_user: bool = False,
+    login_user_id: str | None = None,
 ) -> str:
-    """
-    Execute Python code safely with access to all Looker SDK methods as global functions.
-    Capture the result. 
-    
-    AGENT HINTS:
-    - CRITICAL: Call `readme()` first if you haven't already to see full instructions and examples.
-    - Use `dir()`, `help('pattern')`, `lookup('method_name')`, `lookup_type('TypeName')`, and `examples()` to discover available SDK methods, types, and patterns.
-    - Do not instantiate an SDK; use global functions directly (e.g. `me()`).
-    - You can also use `sdk.method_name()` (e.g. `sdk.me()`) if preferred.
-    - Returned Looker models are primitive dictionaries (use `obj["id"]`, not `obj.id`).
-    - Return your output (avoid using print() as it may pollute the stdio stream).
-    - Recursion: Use `folder_children(id)` to traverse nested folders.
-    - Dev Mode: Set `dev_mode=True` to ensure you are in development mode before running code.
-    """
     try:
         ctx = (
             LkrCtxObj(
@@ -124,6 +136,8 @@ def run_python_code(
         if dev_mode:
             ctx.use_production = False
         sdk = get_mcp_sdk(ctx)
+        if login_user_id is not None:
+            _sudo_login_user(sdk, login_user_id)
         
         external_funcs: dict[str, object] = {}
         for name, method in inspect.getmembers(
@@ -162,6 +176,38 @@ def run_python_code(
                 return orig_session(*args, **kwargs)
 
             external_funcs["update_session"] = _warn_update_session
+
+        def _blocked_logout(*args: object, **kwargs: object) -> NoReturn:
+            raise RuntimeError(
+                "logout is disabled in code-mode unless ending an active --allow-login-user sudo session."
+            )
+
+        if not allow_login_user:
+            def _blocked_login_user(*args: object, **kwargs: object) -> None:
+                raise RuntimeError(
+                    "login_user (sudo) is disabled in code-mode by default. "
+                    "Pass --allow-login-user or --login-user-id=<user_id> to `lkr code-mode sandbox`."
+                )
+
+            external_funcs["login_user"] = _blocked_login_user
+            external_funcs["logout"] = _blocked_logout
+        else:
+            def _login_user(
+                user_id: str | int,
+                transport_options: TransportOptions | None = None,
+            ) -> dict[str, object]:
+                return _sudo_login_user(sdk, user_id, transport_options)
+
+            def _logout(
+                transport_options: TransportOptions | None = None,
+            ) -> str:
+                if getattr(sdk.auth, "_sudo_id", None) is None:
+                    _blocked_logout()
+                sdk.auth.logout(transport_options=transport_options)
+                return ""
+
+            external_funcs["login_user"] = _login_user
+            external_funcs["logout"] = _logout
 
         # Provide helper functions for the LLM to explore the SDK
         external_funcs['dir'] = lambda: list(external_funcs.keys())
@@ -238,6 +284,31 @@ def run_python_code(
         return f"Error: {e!s}"
 
 
+@mcp.tool()
+def run_python_code(
+    code: str, dev_mode: bool = False, allow_update_session: bool = False
+) -> str:
+    """
+    Execute Python code safely with access to all Looker SDK methods as global functions.
+    Capture the result.
+
+    AGENT HINTS:
+    - CRITICAL: Call `readme()` first if you haven't already to see full instructions and examples.
+    - Use `dir()`, `help('pattern')`, `lookup('method_name')`, `lookup_type('TypeName')`, and `examples()` to discover available SDK methods, types, and patterns.
+    - Do not instantiate an SDK; use global functions directly (e.g. `me()`).
+    - You can also use `sdk.method_name()` (e.g. `sdk.me()`) if preferred.
+    - Returned Looker models are primitive dictionaries (use `obj["id"]`, not `obj.id`).
+    - Return your output (avoid using print() as it may pollute the stdio stream).
+    - Recursion: Use `folder_children(id)` to traverse nested folders.
+    - Dev Mode: Set `dev_mode=True` to ensure you are in development mode before running code.
+    """
+    return _run_python_code(
+        code,
+        dev_mode=dev_mode,
+        allow_update_session=allow_update_session,
+    )
+
+
 @group.command(name="sandbox")
 def sandbox(
     ctx: typer.Context,
@@ -257,6 +328,16 @@ def sandbox(
         False,
         "--allow-update-session",
         help="Allow calling update_session inside code-mode",
+    ),
+    allow_login_user: bool = typer.Option(
+        False,
+        "--allow-login-user",
+        help="Allow calling login_user/logout (sudo) inside code-mode in memory without writing auth.db",
+    ),
+    login_user_id: str | None = typer.Option(
+        None,
+        "--login-user-id",
+        help="Sudo/impersonate this Looker user ID in memory before executing code (login_user)",
     ),
     var: list[str] | None = typer.Option(  # noqa: B008
         None, "--var", "-v", help="Inject variable as key=value pair (e.g. -v project=my_project)"
@@ -314,10 +395,12 @@ def sandbox(
             "DeprecationWarning: '--dev-mode' on sandbox is deprecated and will be removed in a future release. Use global 'lkr --dev code-mode sandbox' instead."
         )
         ctx_lkr.use_production = False
-    result = run_python_code(
+    result = _run_python_code(
         code_to_run,
         dev_mode=dev_mode,
         allow_update_session=allow_update_session,
+        allow_login_user=allow_login_user,
+        login_user_id=login_user_id,
     )
     typer.echo(result)
 
