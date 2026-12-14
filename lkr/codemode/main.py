@@ -8,7 +8,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Annotated, Literal, NoReturn, cast
+from typing import Annotated, Literal, NoReturn
 
 import pydantic_monty
 import typer
@@ -100,14 +100,17 @@ def _sudo_login_user(
     """Switch sdk.auth in memory to impersonate user_id without persisting to auth.db."""
     if user_id is None or isinstance(user_id, bool) or not (uid := str(user_id).strip()):
         raise ValueError("user_id must be a non-empty string or integer")
-    encoded_uid = sdk.encode_path_param(uid)
+    try:
+        int_uid = int(uid)
+    except ValueError:
+        raise ValueError("user_id must be a valid integer") from None
     current_sudo = getattr(sdk.auth, "_sudo_id", None)
-    if current_sudo is not None and str(current_sudo) != encoded_uid:
+    if current_sudo is not None and current_sudo != int_uid:
         sdk.auth.logout(transport_options=transport_options)
-    sdk.auth.login_user(cast(int, encoded_uid), transport_options=transport_options)
+    sdk.auth.login_user(int_uid, transport_options=transport_options)
     tok = sdk.auth.sudo_token
     return {
-        "user_id": uid,
+        "user_id": str(int_uid),
         "token_type": tok.token_type,
         "expires_in": tok.expires_in,
     }

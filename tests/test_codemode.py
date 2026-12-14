@@ -694,6 +694,11 @@ return {
     )
     assert "user_id must be a non-empty string or integer" in res_none_call.stdout
 
+    res_invalid_call = runner.invoke(
+        app, ["code-mode", "sandbox", "--allow-login-user", "--code", "login_user('abc')"]
+    )
+    assert "user_id must be a valid integer" in res_invalid_call.stdout
+
     # 4) Verify auth.db was never overwritten with sudo tokens
     check_conn = sqlite3.connect(db_path)
     rows = check_conn.execute("SELECT instance_name, access_token FROM auth").fetchall()
