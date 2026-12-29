@@ -17,7 +17,7 @@
       "source": "looker-open-source/looker-skills",
       "sourceType": "github",
       "skillPath": "skills/lookml-fields/SKILL.md",
-      "computedHash": "d16c6a78f01e62d4e032f5996fac47d9033a959311f2e5511aa121e584bf31d7"
+      "computedHash": "e7cd41bd6eaffe1343924a191e40b27b9f9ce0dbffb8cef3d71ef434088a2caf"
     },
     "lookml-liquid": {
       "source": "looker-open-source/looker-skills",
@@ -34,8 +34,8 @@
     "lookml-ojof": {
       "source": "lkrdev/ojof-gym",
       "sourceType": "github",
-      "skillPath": "tasks/task_synth_test_01/environment/skills/lookml-ojof/SKILL.md",
-      "computedHash": "3fd78481969e4b625c0f766e15c7111f842728d897e01189e8fa50c7a1d528f4"
+      "skillPath": "tools/skills/lookml-ojof/SKILL.md",
+      "computedHash": "1f2c39ab131f00c3d934c2b50f91ed96d112483c52e904ae4c67f250641a6fbb"
     },
     "lookml-refinements": {
       "source": "looker-open-source/looker-skills",
